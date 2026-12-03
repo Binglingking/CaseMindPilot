@@ -7,11 +7,14 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import tempfile
 from pathlib import Path
 from typing import Optional
 
 from pydantic import BaseModel, Field
 
+from backend.agents.legacy_analyzer.schemas import ExtractedSignal
 from backend.core.project import project_manager
 
 
@@ -24,6 +27,7 @@ class AnalysisCacheEntry(BaseModel):
     fingerprint: str                # 内容hash
     analyzed_at: str               # ISO8601时间戳
     stage2_signals_count: int = 0  # Stage 2提取的信号数量
+    stage2_signals: list[ExtractedSignal] | None = None
 
 
 class AnalysisCache(BaseModel):
@@ -58,10 +62,15 @@ def save_cache(project: str, cache: AnalysisCache) -> None:
     """保存分析缓存。"""
     path = _cache_path(project)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(cache.model_dump(), ensure_ascii=False, indent=2),
-        encoding="utf-8"
-    )
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as handle:
+            temporary = Path(handle.name)
+            json.dump(cache.model_dump(), handle, ensure_ascii=False, indent=2)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def compute_fingerprint(content: str) -> str:

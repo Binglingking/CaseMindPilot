@@ -94,7 +94,7 @@ def ingest_excel(
         (f for f in legacy_store.list_case_files(project) if f.file_id == fid),
         None,
     )
-    if existing is not None:
+    if existing is not None and existing.parse_version >= 2 and confirmed_mapping is None:
         return ExcelIngestResult(
             file_id=fid,
             already_parsed=True,
@@ -128,6 +128,8 @@ def ingest_excel(
         mapping.confirmed = True
         store_obj.by_fingerprint[fp] = mapping
         legacy_store.save_column_mapping_store(project, store_obj)
+    elif existing is not None and existing.column_mapping_used:
+        mapping = ColumnMapping(header_to_standard=existing.column_mapping_used, confirmed=True)
     elif fp in store_obj.by_fingerprint and store_obj.by_fingerprint[fp].confirmed:
         mapping = store_obj.by_fingerprint[fp]
     else:
@@ -156,6 +158,8 @@ def ingest_excel(
         stage_suffixes=store_obj.stage_suffixes,
         file_id=fid,
     )
+    for case in cases:
+        case.source_file = safe_name
 
     meta = LegacyCaseFile(
         file_id=fid,
@@ -168,6 +172,7 @@ def ingest_excel(
         sheet_names=sheet_names_real,
         column_mapping_used=mapping.header_to_standard,
         parse_warnings=warnings,
+        parse_version=2,
     )
     legacy_store.upsert_case_file(project, meta, cases)
 
@@ -231,8 +236,8 @@ def ingest_xmind(
         (f for f in legacy_store.list_xmind_files(project) if f.get("file_id") == fid),
         None,
     )
-    if existing is not None:
-        tree = legacy_store.load_xmind_tree(project, fid)
+    tree = legacy_store.load_xmind_tree(project, fid) if existing is not None else None
+    if tree is not None and tree.parse_version >= 2:
         return XMindIngestResult(
             file_id=fid,
             already_parsed=True,

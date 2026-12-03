@@ -71,12 +71,12 @@ export default function LegacyExcelMappingDialog({
 
   return (
     <div style={{
-      position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)',
+      position: 'fixed', inset: 0, background: 'rgba(var(--c-shadow-rgb),0.6)',
       display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100,
     }}>
       <div className="card" style={{ width: 720, maxHeight: '85vh', overflow: 'auto', margin: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
-          <span className="mi" style={{ color: '#cfbcff', fontSize: 22 }}>view_column</span>
+          <span className="mi" style={{ color: 'var(--c-primary)', fontSize: 22 }}>view_column</span>
           <div style={{ flex: 1 }}>
             <div style={{ fontWeight: 600, fontSize: 16 }}>确认列映射</div>
             <div className="muted" style={{ fontSize: 12 }}>
@@ -108,7 +108,7 @@ export default function LegacyExcelMappingDialog({
           <tbody>
             {headers.map(h => (
               <tr key={h}>
-                <td style={{ fontFamily: '"Space Grotesk", monospace', color: '#e6e0e9' }}>{h}</td>
+                <td style={{ fontFamily: '"Space Grotesk", monospace', color: 'var(--c-text)' }}>{h}</td>
                 <td>
                   <select
                     value={mapping[h] || ''}

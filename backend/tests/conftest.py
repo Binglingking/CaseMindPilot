@@ -45,5 +45,12 @@ def tmp_settings(monkeypatch, tmp_path):
     feat_path.parent.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(cfg_mod, "FEATURES_STORE_PATH", feat_path)
 
+    # 核心 store 已切换到 SQLite；每个测试都使用独立的共享内存数据库，
+    # 防止测试意外读写本地真实数据。
+    from backend.db import models as db_models
+    from backend.db import session as db_session
+    db_session.init_engine("sqlite://")
+    db_models.Base.metadata.create_all(db_session.get_engine())
+
     # vector_store 模块里的 _paths 使用 settings，所以上面 monkeypatch settings 就够
     yield tmp_path

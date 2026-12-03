@@ -104,8 +104,97 @@ def _preview(text: str, n: int = 400) -> str:
     return t
 
 
+# bug单#23：所选模型不支持图片输入时，网关返回的错误特征
+# （如 SiliconFlow「No endpoints found that support image input」HTTP 404）。
+# 只匹配「图片/视觉输入不被支持」语义，避免误伤其他 4xx。
+_IMAGE_INPUT_UNSUPPORTED_RE = re.compile(
+    r"no endpoints found[^.]{0,20}image input"
+    r"|image[^.]{0,20}(?:is )?(?:not supported|unsupported)"
+    r"|(?:does not|doesn't|cannot|can't|can not)[^.]{0,30}(?:support|accept|process)[^.]{0,10}image"
+    r"|(?:does not|doesn't|cannot|can't|can not)[^.]{0,20}(?:vision|multimodal)",
+    re.IGNORECASE,
+)
+
+
+def _image_unsupported_error(model: str) -> str:
+    """把网关的生硬报错翻译成用户可操作的提示（bug单#23）。"""
+    return (
+        f"当前模型「{model}」不支持图片输入（服务端没有该模型的视觉/多模态端点）。"
+        "请在输入框下方的模型下拉中换一个支持视觉的模型后重新发送，或移除图片后重试。"
+    )
+
+
+def image_fallback_notice(model: str) -> str:
+    """自动切换图片识别模型时的用户提示（bug单#29）。"""
+    return f"已自动切换图片识别模型：{model}"
+
+
+def image_fallback_notices(info: dict | None) -> list[str]:
+    """非流式路径：从 chat() 的 info 出参生成前端展示用提示列表。"""
+    if not info or not info.get("image_fallback_model"):
+        return []
+    return [image_fallback_notice(info["image_fallback_model"])]
+
+
+class ImageUnsupportedError(RuntimeError):
+    """所选模型不支持图片输入（bug单#23 识别，bug单#29 触发兜底）。
+
+    仍是 RuntimeError 子类：既有 except RuntimeError 处理点零改动。
+    """
+
+    def __init__(self, message: str, model: str = ""):
+        super().__init__(message)
+        self.model = model
+
+
+def _load_image_model() -> str:
+    """读取图片识别模型配置（间接层，便于测试 patch）。"""
+    try:
+        from backend.api.routes_settings import get_image_model
+        return get_image_model()
+    except Exception:
+        return ""
+
+
+def _image_fallback_cfg(cfg: LLMConfig) -> LLMConfig | None:
+    """图片识别模型兜底配置（bug单#29）。
+
+    未配置、或与当前模型同名（必败重试）时返回 None，等价不启用；
+    否则用同一 base_url / api_key 换 model（用户已确认的同网关方案）。
+    只在「图片不被支持」的罕见错误分支调用，happy path 零开销。
+    """
+    model = _load_image_model()
+    if not model or model == cfg.model:
+        return None
+    return LLMConfig(cfg.base_url, cfg.api_key, model)
+
+
 def chat(messages: list[dict], cfg: LLMConfig, temperature: float = 0.2,
-         json_mode: bool = False, timeout: float = 180.0) -> str:
+         json_mode: bool = False, timeout: float = 180.0,
+         info: dict | None = None) -> str:
+    """非流式调用；命中「图片输入不支持」时自动换图片识别模型重试一次（bug单#29）。
+
+    info 为可选出参：传入 dict 时，兜底成功后写入 image_fallback_model 供调用方
+    向前端标注；不传时行为与旧版完全一致（既有调用点零改动）。
+    """
+    try:
+        return _chat_once(messages, cfg, temperature, json_mode, timeout)
+    except ImageUnsupportedError:
+        fb = _image_fallback_cfg(cfg)
+        if fb is None:
+            raise  # 未配置兜底：维持 bug单#23 的报错文案
+        try:
+            out = _chat_once(messages, fb, temperature, json_mode, timeout)
+        except ImageUnsupportedError:
+            # 兜底模型也不支持图片：按 #23 文案报兜底模型名，不再无限重试
+            raise ImageUnsupportedError(_image_unsupported_error(fb.model), fb.model) from None
+        if info is not None:
+            info["image_fallback_model"] = fb.model
+        return out
+
+
+def _chat_once(messages: list[dict], cfg: LLMConfig, temperature: float,
+               json_mode: bool, timeout: float) -> str:
     if not cfg.api_key:
         raise RuntimeError(
             "LLM API Key 未配置，请在前端「设置」页填写 OpenRouter API Key。"
@@ -145,6 +234,8 @@ def chat(messages: list[dict], cfg: LLMConfig, temperature: float = 0.2,
 
     # 1) HTTP error: bubble up the real body
     if status >= 400:
+        if _IMAGE_INPUT_UNSUPPORTED_RE.search(body_text):
+            raise ImageUnsupportedError(_image_unsupported_error(cfg.model), cfg.model)
         raise RuntimeError(
             f"LLM 调用失败 [HTTP {status}]，Content-Type={ctype}。"
             f"响应体片段：{_preview(body_text)}"
@@ -181,6 +272,8 @@ def chat(messages: list[dict], cfg: LLMConfig, temperature: float = 0.2,
         err = data["error"]
         if isinstance(err, dict):
             msg = err.get("message") or json.dumps(err, ensure_ascii=False)
+            if _IMAGE_INPUT_UNSUPPORTED_RE.search(msg):
+                raise ImageUnsupportedError(_image_unsupported_error(cfg.model), cfg.model)
             code = err.get("code") or err.get("type") or ""
             raise RuntimeError(f"LLM 返回错误 [{code}]: {msg}")
         raise RuntimeError(f"LLM 返回错误: {err}")
@@ -222,6 +315,107 @@ def chat(messages: list[dict], cfg: LLMConfig, temperature: float = 0.2,
     return content
 
 
+async def get_llm_config(
+    api_key: str | None = None,
+    base_url: str | None = None,
+    model: str | None = None,
+) -> LLMConfig:
+    """统一的 LLM 配置解析器，供 CaseMind 和 AITestPilot 共用。
+
+    优先级：显式参数 > ATP Settings DB 表 > config.py 默认值。
+
+    当任一参数为空时，尝试从 ATP 的 ``settings`` 表读取（api_key_ref
+    会经过 ``_resolve_api_key`` 解析环境变量引用）。
+    如果 settings 表不存在或读取失败，静默回退到 config.py 默认值。
+    """
+    resolved_key = api_key
+    resolved_url = base_url
+    resolved_model = model
+
+    # 尝试从 ATP Settings 表补齐
+    if not resolved_key or not resolved_url or not resolved_model:
+        try:
+            from backend.db.engine import async_session_factory
+            from backend.db.repository import Repository
+
+            async with async_session_factory() as session:
+                repo = Repository("settings", session)
+                all_settings = await repo.list()
+                if all_settings:
+                    s = all_settings[-1]  # 取最新配置
+                    if not resolved_url:
+                        resolved_url = getattr(s, "base_url", "") or ""
+                    if not resolved_model:
+                        resolved_model = getattr(s, "model", "") or ""
+                    if not resolved_key:
+                        ref = getattr(s, "api_key_ref", "") or ""
+                        if ref:
+                            resolved_key = _resolve_api_key(ref)
+        except Exception:
+            pass
+
+    # 回退到 config.py 默认值（base_url / model 不包含 API key）
+    return LLMConfig(
+        base_url=resolved_url or settings.default_openrouter_base,
+        api_key=resolved_key if resolved_key is not None else None,
+        model=resolved_model or settings.default_model,
+    )
+
+
+async def chat_completion(
+    messages: list[dict],
+    model: str | None = None,
+    base_url: str | None = None,
+    api_key: str | None = None,
+    response_format: dict | None = None,
+    temperature: float = 0.2,
+    timeout: float = 180.0,
+) -> str:
+    """Async wrapper around sync chat() for use in async route handlers.
+
+    Builds an LLMConfig from kwargs and delegates to the sync chat() function
+    via asyncio.to_thread so it doesn't block the event loop.
+
+    Args:
+        messages: Chat messages in OpenAI format.
+        model: Model name override (defaults to settings.default_model).
+        base_url: API base URL override (defaults to settings.default_openrouter_base).
+        api_key: API key override (resolved from settings/env if omitted).
+        response_format: Optional ``{"type": "json_object"}`` to force JSON.
+        temperature: Sampling temperature (0.0–2.0).
+        timeout: HTTP timeout in seconds.
+
+    Returns:
+        LLM response text.
+    """
+    import asyncio
+
+    # 调用方未显式传入的项（api_key/model/base_url）统一从 ATP Settings 表补齐
+    # （修复清单#6：旧版只补 api_key，model/base_url 直接落 config.py 默认值，
+    # 绕过用户在 ATP 设置页的配置）。显式传参仍优先；读失败维持旧有语义。
+    if api_key is None or model is None or base_url is None:
+        try:
+            resolved = await get_llm_config()
+            if api_key is None and resolved.api_key:
+                api_key = resolved.api_key
+            if base_url is None and resolved.base_url:
+                base_url = resolved.base_url
+            if model is None and resolved.model:
+                model = resolved.model
+        except Exception:
+            pass
+
+    json_mode = bool(response_format and response_format.get("type") == "json_object")
+    cfg = LLMConfig(
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+    )
+    return await asyncio.to_thread(
+        chat, messages, cfg, temperature, json_mode, timeout
+    )
+
+
 def chat_stream(messages: list[dict], cfg: LLMConfig,
                 temperature: float = 0.2, json_mode: bool = False,
                 timeout: float = 180.0):
@@ -230,8 +424,12 @@ def chat_stream(messages: list[dict], cfg: LLMConfig,
     event_type:
       - 'thinking'  : 模型 reasoning/thinking 内容
       - 'answer'    : 模型正文内容
+      - 'notice'    : 过程提示（如已自动切换图片识别模型，bug单#29）
       - 'error'     : 错误信息
       - 'done'      : 流结束信号
+
+    命中「图片输入不支持」时自动换图片识别模型重试一次（bug单#29）；
+    未配置兜底模型时维持 bug单#23 的报错文案。
     """
     if not cfg.api_key:
         yield ('error', 'LLM API Key 未配置')
@@ -240,6 +438,24 @@ def chat_stream(messages: list[dict], cfg: LLMConfig,
         yield ('error', 'LLM Base URL 未配置')
         return
 
+    try:
+        yield from _chat_stream_once(messages, cfg, temperature, json_mode, timeout)
+    except ImageUnsupportedError:
+        fb = _image_fallback_cfg(cfg)
+        if fb is None:
+            yield ('error', _image_unsupported_error(cfg.model))
+            return
+        yield ('notice', image_fallback_notice(fb.model))
+        try:
+            yield from _chat_stream_once(messages, fb, temperature, json_mode, timeout)
+        except ImageUnsupportedError:
+            # 兜底模型也不支持图片：按 #23 文案报兜底模型名
+            yield ('error', _image_unsupported_error(fb.model))
+
+
+def _chat_stream_once(messages: list[dict], cfg: LLMConfig, temperature: float,
+                      json_mode: bool, timeout: float):
+    """chat_stream 的单次尝试主体；图片不支持错误以异常形式抛给外层兜底。"""
     url = f"{cfg.base_url}/chat/completions"
     headers = {
         "Authorization": f"Bearer {cfg.api_key}",
@@ -266,6 +482,9 @@ def chat_stream(messages: list[dict], cfg: LLMConfig,
                         body_snippet = r.read().decode("utf-8", errors="replace")[:500]
                     except Exception:
                         pass
+                    if _IMAGE_INPUT_UNSUPPORTED_RE.search(body_snippet):
+                        raise ImageUnsupportedError(
+                            _image_unsupported_error(cfg.model), cfg.model)
                     yield ('error', f"LLM 调用失败 [HTTP {r.status_code}]：{body_snippet}")
                     return
 

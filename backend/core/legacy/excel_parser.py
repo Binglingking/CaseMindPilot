@@ -56,6 +56,52 @@ def _split_numbered_lines(text: str) -> list[str]:
     return out
 
 
+def _numbered_lines(text: str) -> list[tuple[int | None, str]]:
+    ordinals = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
+    chinese = ("一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二",
+               "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十")
+    items = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        prefix = _NUM_PREFIX_RE.match(line)
+        label = prefix.group().strip() if prefix else ""
+        body = line[prefix.end():].strip() if prefix else line
+        if not body:
+            continue
+        arabic = re.search(r"\d+", label)
+        cn = label.rstrip("、. ").strip()
+        number = (int(arabic.group()) if arabic else ordinals.index(label) + 1
+                  if label and label in ordinals else chinese.index(cn) + 1 if cn in chinese else None)
+        items.append((number, body))
+    return items
+
+
+def _align_steps(actions: str, expected: str) -> tuple[list[LegacyCaseStep], bool]:
+    steps, results = _numbered_lines(actions), _numbered_lines(expected)
+    step_numbers = [number for number, _ in steps]
+    result_numbers = [number for number, _ in results]
+    numbered = (steps and results and None not in step_numbers and None not in result_numbers
+                and len(set(step_numbers)) == len(steps) and len(set(result_numbers)) == len(results))
+    if numbered:
+        by_number = dict(results)
+        pairs = [(action, by_number.pop(number, "")) for number, action in steps]
+        pairs.extend(("", remaining) for remaining in by_number.values())
+        mismatch = set(step_numbers) != set(result_numbers)
+    elif len(steps) == len(results) and not (
+        any(number is not None for number in step_numbers)
+        and any(number is not None for number in result_numbers)
+    ):
+        pairs = [(action, result) for (_, action), (_, result) in zip(steps, results)]
+        mismatch = False
+    else:
+        pairs = [(action, "") for _, action in steps] + [("", result) for _, result in results]
+        mismatch = bool(steps or results)
+    return [LegacyCaseStep(index=i, action=action, expected=result)
+            for i, (action, result) in enumerate(pairs, 1)], mismatch
+
+
 def _split_stage(sub_item: str, suffixes: list[str]) -> tuple[str, str | None]:
     """子项 -> (base, stage)。后缀模式：以 - 或 _ 或空白连接的尾词。"""
     if not sub_item:
@@ -96,9 +142,15 @@ def parse_excel(
     suffixes = stage_suffixes or list(DEFAULT_STAGE_SUFFIXES)
     fid = file_id or file_content_id(path)
 
-    xl = pd.ExcelFile(path)
+    with pd.ExcelFile(path) as workbook:
+        return _parse_workbook(path, workbook, mapping, suffixes, sheet_name, fid, warnings)
+
+
+def _parse_workbook(path, xl, mapping, suffixes, sheet_name, fid, warnings):
     sheet_names = list(xl.sheet_names)
-    sheets_to_read = [sheet_name] if sheet_name and sheet_name in sheet_names else sheet_names
+    if sheet_name and sheet_name not in sheet_names:
+        raise ValueError(f"找不到工作表：{sheet_name}")
+    sheets_to_read = [sheet_name] if sheet_name else sheet_names
 
     # 反向索引：标准列 -> 表头原文（首个命中）
     std_to_raw: dict[str, str] = {}
@@ -109,7 +161,9 @@ def parse_excel(
     cases: list[LegacyCase] = []
 
     for sn in sheets_to_read:
-        df = xl.parse(sn, dtype=str)
+        sheet_number = sheet_names.index(sn) + 1
+        case_prefix = f"LC_{fid}" if sheet_number == 1 else f"LC_{fid}_S{sheet_number}"
+        df = xl.parse(sn, dtype=str, keep_default_na=False)
         if df.empty:
             warnings.append(ParseWarning(
                 level="info", code="EXCEL_SHEET_EMPTY",
@@ -134,28 +188,12 @@ def parse_excel(
             if not title:
                 continue  # 空行跳过
 
-            steps_raw = _split_numbered_lines(cell("用例步骤"))
-            expected_raw = _split_numbered_lines(cell("预期结果"))
-
-            n = max(len(steps_raw), len(expected_raw))
-            # 不再产生警告，步骤和预期数量不一致是正常情况
-
-            steps_aligned: list[LegacyCaseStep] = []
-            for k in range(n):
-                # 当步骤数多于预期数时，预期结果对齐到步骤的最后几步
-                # 例如：步骤有4个，预期有2个，则预期的第1个对齐步骤的第3个，预期的第2个对齐步骤的第4个
-                expected_index = k - (len(steps_raw) - len(expected_raw)) if len(steps_raw) > len(expected_raw) else k
-                
-                steps_aligned.append(LegacyCaseStep(
-                    index=k + 1,
-                    action=steps_raw[k] if k < len(steps_raw) else "",
-                    expected=expected_raw[expected_index] if (0 <= expected_index < len(expected_raw)) else "",
+            steps_aligned, mismatched = _align_steps(cell("用例步骤"), cell("预期结果"))
+            if mismatched:
+                warnings.append(ParseWarning(
+                    code="STEPS_EXPECTED_MISMATCH", sheet=sn, row=row_no,
+                    message="步骤与预期的编号或数量不一致，请检查未匹配项",
                 ))
-            # 仅有预期、无步骤的退化情况：保留 1 条空 action
-            if not steps_aligned and expected_raw:
-                steps_aligned = [LegacyCaseStep(
-                    index=1, action="", expected="\n".join(expected_raw),
-                )]
 
             sub_item = cell("子项")
             sub_base, stage = _split_stage(sub_item, suffixes)
@@ -172,7 +210,7 @@ def parse_excel(
                         extra[col] = sval
 
             cases.append(LegacyCase(
-                case_id=f"LC_{fid}_{row_no:04d}",
+                case_id=f"{case_prefix}_{row_no:04d}",
                 suite=cell("用例目录"),
                 module=cell("模块"),
                 sub_item=sub_item,
@@ -186,6 +224,7 @@ def parse_excel(
                 creator=cell("创建人"),
                 source_file=path.name,
                 source_row=row_no,
+                source_sheet=sn,
                 extra=extra,
             ))
 

@@ -38,34 +38,58 @@ class BM25Index:
         self.path = bm25_path(project, namespace)
         self._tokens: list[list[str]] = []
         self._bm25: BM25Okapi | None = None
+        self.corpus_revision: str | None = None
         self._load()
 
     # ---- 持久化 ---------------------------------------------------------
 
     def _load(self) -> None:
-        if not self.path.exists():
-            return
+        """加载 BM25 tokens。优先 DB（vector_blobs），fallback 磁盘文件。"""
+        loaded = False
         try:
-            with self.path.open("rb") as f:
-                data = pickle.load(f)
+            from backend.services.vector_blob_store import load_blob
+            raw = load_blob(self.project, self.namespace, "bm25")
+            if raw:
+                data = pickle.loads(raw)
+                loaded = True
         except Exception:
-            # 坏文件不让整个进程挂——清空在内存就好，下次 add/build 会覆盖
-            self._tokens = []
-            self._bm25 = None
+            pass
+
+        if not loaded and self.path.exists():
+            try:
+                with self.path.open("rb") as f:
+                    data = pickle.load(f)
+                loaded = True
+            except Exception:
+                self._tokens = []
+                self._bm25 = None
+                return
+
+        if not loaded:
             return
+
         tokens = data.get("tokens") if isinstance(data, dict) else None
         if not isinstance(tokens, list):
             self._tokens = []
             return
         self._tokens = [list(t) for t in tokens]
+        self.corpus_revision = data.get("corpus_revision")
         self._refit()
 
     def _save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        with tmp.open("wb") as f:
-            pickle.dump({"tokens": self._tokens, "version": "v1"}, f)
-        tmp.replace(self.path)
+        """保存 BM25 tokens。写 DB（vector_blobs）为主，磁盘 fallback 为辅。"""
+        raw = pickle.dumps({
+            "tokens": self._tokens, "version": "v2", "corpus_revision": self.corpus_revision,
+        })
+        try:
+            from backend.services.vector_blob_store import save_blob
+            save_blob(self.project, self.namespace, "bm25", raw)
+        except Exception:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+            with tmp.open("wb") as f:
+                f.write(raw)
+            tmp.replace(self.path)
 
     def _refit(self) -> None:
         """从 self._tokens 重新拟合 BM25Okapi。空语料返回 None，搜索端自行兜底。"""
@@ -78,9 +102,10 @@ class BM25Index:
 
     # ---- 读写 API -------------------------------------------------------
 
-    def build(self, texts: list[str]) -> None:
+    def build(self, texts: list[str], *, corpus_revision: str | None = None) -> None:
         """从文本列表全量重建（丢弃旧 tokens）。"""
         self._tokens = tokenize_many(texts)
+        self.corpus_revision = corpus_revision
         self._refit()
         self._save()
 
@@ -90,6 +115,7 @@ class BM25Index:
         if not new_tokens:
             return
         self._tokens.extend(new_tokens)
+        self.corpus_revision = None
         self._refit()
         self._save()
 
@@ -99,12 +125,14 @@ class BM25Index:
         if not drop:
             return
         self._tokens = [t for i, t in enumerate(self._tokens) if i not in drop]
+        self.corpus_revision = None
         self._refit()
         self._save()
 
     def clear(self) -> None:
         self._tokens = []
         self._bm25 = None
+        self.corpus_revision = None
         if self.path.exists():
             self.path.unlink()
 

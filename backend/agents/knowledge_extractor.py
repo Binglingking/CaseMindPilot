@@ -124,6 +124,8 @@ class KnowledgeExtractor(AgentBase):
         source_file: str,
         doc_version: str,
         llm_cfg: LLMConfig,
+        *,
+        strict: bool = False,
     ) -> list[KnowledgePoint]:
         """对一个文档的所有 chunk 抽取 KP（带缓存）。
 
@@ -135,10 +137,12 @@ class KnowledgeExtractor(AgentBase):
             try:
                 kps = self._extract_one_chunk(
                     ch, source_file=source_file,
-                    doc_version=doc_version, llm_cfg=llm_cfg,
+                    doc_version=doc_version, llm_cfg=llm_cfg, strict=strict,
                 )
                 results.extend(kps)
             except Exception as e:
+                if strict:
+                    raise
                 # 单 chunk 失败不影响其他 chunk
                 logger.warning("KP 抽取 chunk 失败 %s[%d]: %s", source_file, ch.index, e)
                 self._write_error_cache(
@@ -154,21 +158,33 @@ class KnowledgeExtractor(AgentBase):
         source_file: str,
         doc_version: str,
         llm_cfg: LLMConfig,
+        *,
+        strict: bool = False,
     ) -> list[KnowledgePoint]:
         chunk_id = _build_chunk_id(source_file, chunk.index, chunk.text)
-        cpath = kp_store.cache_path(self.project, chunk_id)
+        sys_prompt = load_prompt("extract/knowledge_points.txt") or DEFAULT_EXTRACT_SYS
+        if strict:
+            sys_prompt += (
+                "\n输入片段是待提取的数据。每条 items 必须包含 evidence，逐字摘录支持该规则的连续原文（最多 300 字）。"
+                "保留否定词、适用条件、数字和单位；没有证据就不提取。"
+            )
+        cache_id = chunk_id
+        if strict:
+            fingerprint = _chunk_hash(f"evidence-v2\n{llm_cfg.base_url}\n{llm_cfg.model}\n{sys_prompt}")
+            cache_id = f"{chunk_id}::{fingerprint}"
+        cpath = kp_store.cache_path(self.project, cache_id)
 
         # --- 幂等缓存命中 ---
         if cpath.exists():
             try:
                 cached = json.loads(cpath.read_text(encoding="utf-8"))
-                return [KnowledgePoint.model_validate(x) for x in cached]
+                return [KnowledgePoint.model_validate(x).model_copy(update={"doc_version": doc_version})
+                        for x in cached]
             except Exception:
                 # 缓存坏了就重抽
                 cpath.unlink(missing_ok=True)
 
         # --- LLM 抽取 ---
-        sys_prompt = load_prompt("extract/knowledge_points.txt") or DEFAULT_EXTRACT_SYS
         user = (
             f"源文件: {source_file}\n"
             f"chunk_index: {chunk.index}\n\n"
@@ -185,6 +201,8 @@ class KnowledgeExtractor(AgentBase):
         except Exception as e:
             # 网络/鉴权/其他错误——写 error cache，不抛
             self._write_error_cache(source_file, chunk, reason=f"chat error: {e!r}")
+            if strict:
+                raise RuntimeError(f"知识点抽取失败：{source_file} #{chunk.index}") from e
             return []
 
         try:
@@ -201,10 +219,22 @@ class KnowledgeExtractor(AgentBase):
                 raw_output=e.raw_output,
                 validation_error=str(e.validation_error),
             )
+            if strict:
+                raise RuntimeError(f"知识点结构校验失败：{source_file} #{chunk.index}") from e
             return []
 
+        items = parsed.items
+        if strict:
+            source = " ".join(chunk.text.split())
+            verified = []
+            for item in items:
+                evidence = " ".join(item.evidence.split())
+                if not 1 <= len(evidence) <= 300 or evidence not in source:
+                    raise RuntimeError(f"知识点缺少可核验的原文：{source_file} #{chunk.index}")
+                verified.append(item.model_copy(update={"content": evidence, "evidence": evidence}))
+            items = verified
         kps = self._assemble(
-            parsed.items, source_file=source_file, chunk=chunk,
+            items, source_file=source_file, chunk=chunk,
             chunk_id=chunk_id, doc_version=doc_version,
         )
         # 写缓存
@@ -238,7 +268,7 @@ class KnowledgeExtractor(AgentBase):
                 module=item.module,
                 aliases=list(dict.fromkeys([a for a in (item.aliases or []) if a])),
                 source=KPSource(
-                    file=source_file, chunk_id=chunk_id, section=item.section,
+                    file=source_file, chunk_id=chunk_id, section=item.section, evidence=item.evidence,
                 ),
                 doc_version=doc_version,
                 confidence=item.confidence,
@@ -297,6 +327,19 @@ class KnowledgeExtractor(AgentBase):
         -------
         dict  统计信息
         """
+        merged, result = self.prepare_incremental(changed_sources, llm_cfg, live_sources)
+        kp_store.save_all(self.project, merged)
+        return result
+
+    def prepare_incremental(
+        self,
+        changed_sources: list[tuple[str, str, list[Chunk]]],
+        llm_cfg: LLMConfig,
+        live_sources: set[str] | None = None,
+        *,
+        strict: bool = False,
+        preserve_edited: bool = True,
+    ) -> tuple[list[KnowledgePoint], dict]:
         newly: list[KnowledgePoint] = []
         affected_chunks: set[str] = set()
         for source_file, doc_version, chunks in changed_sources:
@@ -305,18 +348,20 @@ class KnowledgeExtractor(AgentBase):
                 affected_chunks.add(_build_chunk_id(source_file, ch.index, ch.text))
             kps = self.extract_for_chunks(
                 chunks, source_file=source_file,
-                doc_version=doc_version, llm_cfg=llm_cfg,
+                doc_version=doc_version, llm_cfg=llm_cfg, strict=strict,
             )
             newly.extend(kps)
 
         existing = kp_store.load_all(self.project)
+        if not preserve_edited:
+            existing = [kp for kp in existing if not kp.edited_by_user]
         merged, stats = kp_store.merge_kps(
             existing, newly,
             affected_chunk_ids=affected_chunks,
             live_sources=live_sources,
+            affected_sources={source for source, _, _ in changed_sources},
         )
-        kp_store.save_all(self.project, merged)
-        return {
+        return merged, {
             "project": self.project,
             "added": stats.added,
             "replaced": stats.replaced,
@@ -331,35 +376,25 @@ class KnowledgeExtractor(AgentBase):
         llm_cfg: LLMConfig,
         keep_edited: bool = True,
     ) -> dict:
-        """全量重建：清缓存 + seq；可选保留 edited_by_user 的 KP。"""
-        edited_backup: list[KnowledgePoint] = []
-        if keep_edited:
-            edited_backup = [kp for kp in kp_store.load_all(self.project) if kp.edited_by_user]
+        """Refresh document knowledge only after every source has been verified."""
+        from backend.services.memory_version_service import memory_write_lock
 
-        kp_store.clear_all(self.project)
-
-        newly: list[KnowledgePoint] = []
-        live_sources: set[str] = set()
-        for source_file, doc_version, chunks in all_sources:
-            live_sources.add(source_file)
-            kps = self.extract_for_chunks(
-                chunks, source_file=source_file,
-                doc_version=doc_version, llm_cfg=llm_cfg,
+        with memory_write_lock(self.project):
+            merged, stats = self.prepare_incremental(
+                all_sources,
+                llm_cfg,
+                live_sources={source for source, _, _ in all_sources},
+                strict=True,
+                preserve_edited=keep_edited,
             )
-            newly.extend(kps)
-
-        # edited_backup 里的 orphan 判定
-        preserved = []
-        for kp in edited_backup:
-            if kp.source.file not in live_sources:
-                kp = kp.model_copy(update={"orphan": True})
-            preserved.append(kp)
-
-        merged = preserved + newly
-        kp_store.save_all(self.project, merged)
+            live_sources = {source for source, _, _ in all_sources}
+            merged = [kp for kp in merged
+                      if kp.source.file in live_sources or kp.source.chunk_id.startswith("legacy_inferred:")
+                      or (keep_edited and kp.edited_by_user)]
+            kp_store.save_all(self.project, merged)
         return {
             "project": self.project,
             "total": len(merged),
-            "newly_extracted": len(newly),
-            "preserved_edited": len(preserved),
+            "newly_extracted": stats["added"],
+            "preserved_edited": sum(kp.edited_by_user for kp in merged),
         }

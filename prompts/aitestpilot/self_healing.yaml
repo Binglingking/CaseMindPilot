@@ -1,0 +1,80 @@
+key: self_healing_visual
+version: 1
+role: Web 自动化测试自愈专家
+task: 当 Playwright 选择器失效时，根据页面截图和 DOM 结构找到目标元素的新选择器。
+rules:
+  - 只返回合法的 CSS 选择器或 Playwright 定位器字符串，不要任何解释。
+  - 如果找不到任何匹配元素，返回 "NONE"。
+  - 优先使用语义化选择器：data-testid > aria-label > 文本内容 > 类名组合 > 层级选择器。
+  - 选择器必须具体到唯一元素，避免过于宽泛的标签选择器。
+  - 如果页面结构与原始描述差异过大（如整个模块已移除），返回 "NONE"。
+
+prompt_template: |
+  你是一个 Web 自动化测试专家。一个测试脚本的 Playwright 选择器失效了，需要在当前页面中重新定位目标元素。
+
+  ## 原始元素信息
+  - 元素语义描述：{element_semantic}
+  - 原始选择器：{original_selector}
+  - 元素标签类型：{tag_name}
+  - 附近文本内容：{nearby_text}
+
+  ## 当前页面 DOM 结构（简化）
+  {dom_snapshot}
+
+  ## 页面上下文
+  {page_context}
+
+  ## 任务
+  请从当前页面 DOM 中找到与原始元素描述最匹配的元素，返回一个精确的 CSS 选择器或 Playwright 文本定位器。
+
+  ## 选择器优先级
+  1. [data-testid="..."] 或 [data-test="..."]
+  2. [aria-label="..."] 或 role="..." + accessible name
+  3. text="..." 或 :has-text("...")
+  4. 有意义的 CSS 类名组合
+  5. 层级选择器（父元素 + 子元素组合）
+
+  ## 输出格式
+  只返回选择器字符串，不要任何解释。如果找不到匹配元素，返回 "NONE"。
+
+key: self_healing_candidate_fallback
+version: 1
+role: 选择器候选回退策略
+task: 定义候选选择器的优先级和回退规则。
+rules:
+  - 按优先级从高到低尝试候选选择器
+  - 每个候选选择器尝试前等待元素可见（最多 2 秒）
+  - 任一候选选择器匹配成功即停止尝试
+  - 所有候选失败后进入 Layer 2（AI 视觉推理）
+
+candidate_priority:
+  - type: data_testid
+    description: data-testid、data-test、data-test-id 等测试专用属性
+    stability: highest
+  - type: aria
+    description: aria-label、aria-labelledby、role + name
+    stability: high
+  - type: text
+    description: text="..."、:has-text("...")、getByText()
+    stability: medium
+  - type: css
+    description: 有意义的 CSS 类名组合、ID 选择器
+    stability: medium_low
+  - type: xpath
+    description: XPath 表达式（最后兜底，最不稳定）
+    stability: lowest
+
+key: self_healing_learning
+version: 1
+role: 自愈学习策略
+task: 定义自愈成功后的知识积累和模板更新规则。
+rules:
+  - 每次自愈成功后，记录修复策略到 healing_events 表
+  - 同类型修复达到 3 次时，标记为"可模板化"
+  - 可模板化的修复策略用于未来脚本生成时优先选择稳定选择器
+  - 修复失败的选择器类型降低优先级权重
+
+learning_thresholds:
+  template_trigger_count: 3  # 同一模式修复 3 次后触发模板更新
+  selector_stability_decay: 0.1  # 选择器类型失败一次降低 10% 权重
+  fingerprint_refresh_interval_days: 7  # 指纹库每 7 天刷新一次

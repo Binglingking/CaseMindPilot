@@ -225,12 +225,12 @@ export default function CaseGen() {
       {!project && <div className="muted">请先在「项目管理」选择一个项目。</div>}
 
       {project && (
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 16, alignItems: 'start' }}>
+        <div className="ui-grid secondary-workspace">
           {/* Left: list + new */}
           <div>
             <div className="card" style={{ margin: 0, marginBottom: 12 }}>
               <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span className="mi" style={{ color: '#cfbcff' }}>add_circle</span>
+                <span className="mi" style={{ color: 'var(--c-primary)' }}>add_circle</span>
                 新建流水线
               </h3>
               <textarea
@@ -256,7 +256,7 @@ export default function CaseGen() {
 
             <div className="card" style={{ margin: 0 }}>
               <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span className="mi" style={{ color: '#cfbcff' }}>list_alt</span>
+                <span className="mi" style={{ color: 'var(--c-primary)' }}>list_alt</span>
                 历史流水线
                 <button className="icon-btn" onClick={refreshList} style={{ marginLeft: 'auto' }} title="刷新">
                   <span className="mi" style={{ fontSize: 16 }}>refresh</span>
@@ -271,14 +271,14 @@ export default function CaseGen() {
                     className={pid === p.pipeline_id ? 'active' : ''}
                     style={{
                       textAlign: 'left', padding: '8px 10px', borderRadius: 8,
-                      border: pid === p.pipeline_id ? '1px solid #cfbcff' : '1px solid #2b292f',
-                      background: pid === p.pipeline_id ? 'rgba(207,188,255,0.08)' : 'transparent',
+                      border: pid === p.pipeline_id ? '1px solid var(--c-primary)' : '1px solid var(--c-border)',
+                      background: pid === p.pipeline_id ? 'rgba(var(--c-primary-rgb),0.08)' : 'transparent',
                       cursor: 'pointer',
                     }}
                   >
-                    <div className="mono" style={{ fontSize: 11, color: '#948e9c' }}>{p.pipeline_id}</div>
+                    <div className="mono" style={{ fontSize: 11, color: 'var(--c-text-4)' }}>{p.pipeline_id}</div>
                     <div style={{ fontSize: 13, marginTop: 2 }}>{p.question || '—'}</div>
-                    <div style={{ fontSize: 11, color: '#948e9c', marginTop: 2 }}>
+                    <div style={{ fontSize: 11, color: 'var(--c-text-4)', marginTop: 2 }}>
                       {p.current_step} · {fmtTime(p.updated_at)}
                     </div>
                   </button>
@@ -303,7 +303,7 @@ export default function CaseGen() {
                     <span className="tag info" style={{ marginLeft: 'auto' }}>{state.current_step}</span>
                   </div>
                   <div className="muted" style={{ marginTop: 6, fontSize: 13 }}>{state.question}</div>
-                  <div className="mono" style={{ marginTop: 4, fontSize: 11, color: '#948e9c' }}>
+                  <div className="mono" style={{ marginTop: 4, fontSize: 11, color: 'var(--c-text-4)' }}>
                     创建 {fmtTime(state.created_at)} · 更新 {fmtTime(state.updated_at)} · 模型 {state.llm_cfg_snapshot?.model}
                   </div>
                 </div>
@@ -359,7 +359,7 @@ export default function CaseGen() {
                 <div className="card" style={{ margin: 0, marginBottom: 12 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <h3 style={{ margin: 0, fontSize: 15, display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span className="mi" style={{ color: '#cfbcff' }}>insights</span>
+                      <span className="mi" style={{ color: 'var(--c-primary)' }}>insights</span>
                       覆盖率
                     </h3>
                     <button className="ghost" style={{ marginLeft: 'auto' }} disabled={covBusy} onClick={computeCoverage}>
@@ -391,7 +391,7 @@ export default function CaseGen() {
                 {cases && (
                   <div className="card" style={{ margin: 0 }}>
                     <h3 style={{ margin: 0, fontSize: 15, display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span className="mi" style={{ color: '#7fd9a8' }}>task_alt</span>
+                      <span className="mi" style={{ color: 'var(--c-ok)' }}>task_alt</span>
                       当前用例（{cases.length}）
                     </h3>
                     <div style={{ marginTop: 8, maxHeight: 400, overflow: 'auto', fontSize: 12 }}>
@@ -399,10 +399,10 @@ export default function CaseGen() {
                         const fb = fbByCase[c.case_id];
                         return (
                           <div key={c.case_id || i} style={{
-                            padding: '8px 10px', borderBottom: '1px solid #2b292f',
+                            padding: '8px 10px', borderBottom: '1px solid var(--c-border)',
                           }}>
                             <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                              <span className="mono" style={{ color: '#948e9c' }}>{c.case_id}</span>
+                              <span className="mono" style={{ color: 'var(--c-text-4)' }}>{c.case_id}</span>
                               <span className="tag" style={{ fontSize: 10 }}>{c.priority}</span>
                               <span className="tag info" style={{ fontSize: 10 }}>{c.category}</span>
                               {fbEnabled && (
@@ -413,8 +413,8 @@ export default function CaseGen() {
                                     onClick={() => fb?.kind === 'up' ? withdrawFeedback(c) : sendFeedback(c, 'up')}
                                     style={{
                                       fontSize: 14, padding: '2px 6px',
-                                      background: fb?.kind === 'up' ? 'rgba(127,217,168,0.18)' : 'transparent',
-                                      color: fb?.kind === 'up' ? '#7fd9a8' : '#948e9c',
+                                      background: fb?.kind === 'up' ? 'rgba(var(--c-ok-rgb),0.18)' : 'transparent',
+                                      color: fb?.kind === 'up' ? 'var(--c-ok)' : 'var(--c-text-4)',
                                     }}
                                   >
                                     <span className="mi" style={{ fontSize: 14 }}>thumb_up</span>
@@ -425,8 +425,8 @@ export default function CaseGen() {
                                     onClick={() => fb?.kind === 'down' ? withdrawFeedback(c) : sendFeedback(c, 'down')}
                                     style={{
                                       fontSize: 14, padding: '2px 6px',
-                                      background: fb?.kind === 'down' ? 'rgba(255,180,171,0.18)' : 'transparent',
-                                      color: fb?.kind === 'down' ? '#ffb4ab' : '#948e9c',
+                                      background: fb?.kind === 'down' ? 'rgba(var(--c-bad-soft-rgb),0.18)' : 'transparent',
+                                      color: fb?.kind === 'down' ? 'var(--c-bad-soft)' : 'var(--c-text-4)',
                                     }}
                                   >
                                     <span className="mi" style={{ fontSize: 14 }}>thumb_down</span>

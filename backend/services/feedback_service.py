@@ -89,22 +89,17 @@ def select_positive_examples(
     module: Optional[str] = None,
     limit: int = 3,
 ) -> list[dict]:
-    """取 kind=up 且 snapshot 非空的记录，作为生成 few-shot 的正例。
-
-    同一 target_id 只保留最新一条；按 created_at 逆序排；可按模块过滤。
-    返回值是 snapshot dict 列表（即用例本身），方便直接拼进 prompt。
-    """
+    """Reuse approved or corrected snapshots unless superseded by later feedback."""
+    if limit <= 0:
+        return []
     rows = feedback_store.load_all(project)
-    ups = [r for r in rows if r.kind == "up" and r.snapshot]
-    if module:
-        ups = [r for r in ups if (r.module or "") == module]
-
-    # 同 target_id 只保留最新
-    latest: dict[str, FeedbackRecord] = {}
-    for r in ups:
-        prev = latest.get(r.target_id)
+    latest: dict[tuple[str | None, str], FeedbackRecord] = {}
+    for r in rows:
+        key = (r.pipeline_id, r.target_id)
+        prev = latest.get(key)
         if prev is None or r.created_at > prev.created_at:
-            latest[r.target_id] = r
-    # 按时间逆序
-    picked = sorted(latest.values(), key=lambda r: r.created_at, reverse=True)[:limit]
+            latest[key] = r
+    approved = [r for r in latest.values() if r.kind in ("up", "edit") and r.snapshot
+                and (not module or r.module == module)]
+    picked = sorted(approved, key=lambda r: r.created_at, reverse=True)[:limit]
     return [r.snapshot for r in picked]

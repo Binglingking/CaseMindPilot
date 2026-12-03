@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 
 const LS_PROJECT = 'casemind.project';
+const LS_PILOT_PROJECT = 'casemindpilot.project';
 const LS_LLM = 'casemind.llm';
 const LS_CHATS = (project) => `casemind.chats.${project}`;
 const LS_ACTIVE_CHAT = (project) => `casemind.chats.${project}.active`;
@@ -17,7 +18,11 @@ export function getProject() {
 }
 export function setProject(name) {
   localStorage.setItem(LS_PROJECT, name || '');
+  // AppContext 优先读取 casemindpilot.project；项目页若只更新旧 key，会导致
+  // 页面显示项目与 ATP 请求头项目不一致，从而触发错误的 403。
+  localStorage.setItem(LS_PILOT_PROJECT, name || '');
   window.dispatchEvent(new Event('casemind:project'));
+  window.dispatchEvent(new Event('casemindpilot:project'));
 }
 export function useProject() {
   const [p, setP] = useState(getProject());
@@ -148,7 +153,7 @@ export function useLLM() {
   return [v, setLLM];
 }
 
-// --------- chats (per project) ---------
+// --------- chats (per project) — server-primary, localStorage cache ---------
 
 function readJSON(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key) || 'null') ?? fallback; }
@@ -159,10 +164,22 @@ export function getChats(project) {
   if (!project) return [];
   return readJSON(LS_CHATS(project), []);
 }
+
+const chatWrites = new Map();
+function syncChats(project) {
+  const write = (chatWrites.get(project) || Promise.resolve()).then(async () => {
+    const { api } = await import('./api.js');
+    await api.saveChats(project, getChats(project), getActiveChatId(project));
+  }).catch(() => {});
+  chatWrites.set(project, write);
+  write.then(() => { if (chatWrites.get(project) === write) chatWrites.delete(project); });
+}
+
 export function setChats(project, chats) {
   if (!project) return;
   localStorage.setItem(LS_CHATS(project), JSON.stringify(chats));
   window.dispatchEvent(new Event('casemind:chats'));
+  syncChats(project);
 }
 export function getActiveChatId(project) {
   if (!project) return '';
@@ -172,90 +189,54 @@ export function setActiveChatId(project, id) {
   if (!project) return;
   localStorage.setItem(LS_ACTIVE_CHAT(project), id || '');
   window.dispatchEvent(new Event('casemind:chats'));
+  syncChats(project);
 }
 
-// --- backend sync (avoid losing chats on browser cache clear) ---
-const _chatsBackupTimers = new Map();      // project -> timer id
-const _chatsHydrated = new Set();          // projects already hydrated this session
-
-function _maxUpdatedAt(chats) {
-  let m = 0;
-  for (const c of chats || []) {
-    const t = Math.max(c.updatedAt || 0, c.createdAt || 0);
-    if (t > m) m = t;
-  }
-  return m;
-}
-
-function scheduleChatsBackup(project) {
-  if (!project) return;
-  const prev = _chatsBackupTimers.get(project);
-  if (prev) clearTimeout(prev);
-  const t = setTimeout(async () => {
-    _chatsBackupTimers.delete(project);
-    try {
-      const { api } = await import('./api.js');
-      await api.saveChats(project, getChats(project), getActiveChatId(project));
-    } catch (e) {
-      // 备份失败不影响本地体验，下一次保存再试
-      console.warn('[chats] backend backup failed:', e?.message || e);
-    }
-  }, 800);
-  _chatsBackupTimers.set(project, t);
-}
-
-// 全局监听 chats 变更 → 自动备份到后端（捕获所有路径：setChats/直接 setItem/mutateMsgByPredicate）
-let _chatsBackupListenerInstalled = false;
-function _installChatsBackupListener() {
-  if (_chatsBackupListenerInstalled || typeof window === 'undefined') return;
-  _chatsBackupListenerInstalled = true;
-  window.addEventListener('casemind:chats', () => {
-    const p = getProject();
-    if (p) scheduleChatsBackup(p);
-  });
-}
-
-async function hydrateChatsFromBackend(project) {
-  if (!project || _chatsHydrated.has(project)) return;
-  _chatsHydrated.add(project);
+// 从服务端加载聊天记录（挂载时调用）
+const chatLoaded = new Set();
+export async function loadChatsFromServer(project) {
+  if (!project || chatLoaded.has(project)) return;
   try {
-    const { default: api } = await import('./api.js');
-    const r = await api.loadChats(project);
-    const remote = Array.isArray(r?.chats) ? r.chats : [];
-    const local = getChats(project);
-    const remoteNewer = _maxUpdatedAt(remote) > _maxUpdatedAt(local);
-    if (remote.length > 0 && (local.length === 0 || remoteNewer)) {
-      localStorage.setItem(LS_CHATS(project), JSON.stringify(remote));
-      if (r.active_id) {
-        localStorage.setItem(LS_ACTIVE_CHAT(project), r.active_id);
+    const { api } = await import('./api.js');
+    const data = await api.loadChats(project);
+    if (Array.isArray(data?.chats)) {
+      const byId = new Map(data.chats.map(chat => [chat.id, chat]));
+      for (const chat of getChats(project)) {
+        const remote = byId.get(chat.id);
+        if (!remote || Number(chat.updatedAt || 0) > Number(remote.updatedAt || 0)) byId.set(chat.id, chat);
       }
+      localStorage.setItem(LS_CHATS(project), JSON.stringify([...byId.values()]));
+      if (data.active_id) {
+        localStorage.setItem(LS_ACTIVE_CHAT(project), data.active_id);
+      }
+      chatLoaded.add(project);
       window.dispatchEvent(new Event('casemind:chats'));
-    } else if (local.length > 0 && remote.length === 0) {
-      // 本地有数据但后端为空：立即推一次，作为基础备份
-      scheduleChatsBackup(project);
     }
   } catch (e) {
-    // 后端不可用 → 仅用本地缓存继续运行
-    console.warn('[chats] backend hydrate failed:', e?.message || e);
+    // 网络不可用时静默失败，使用本地缓存
   }
 }
 
 export function useChats(project) {
   const [chats, setC] = useState(() => getChats(project));
   const [activeId, setA] = useState(() => getActiveChatId(project));
+  const [hydrated, setHydrated] = useState('');
   useEffect(() => {
+    let active = true;
     const h = () => { setC(getChats(project)); setA(getActiveChatId(project)); };
     h();
-    _installChatsBackupListener();
-    hydrateChatsFromBackend(project);
+    loadChatsFromServer(project).then(() => { if (active) { h(); setHydrated(project); } });
     window.addEventListener('casemind:chats', h);
     window.addEventListener('casemind:project', h);
     return () => {
+      active = false;
       window.removeEventListener('casemind:chats', h);
       window.removeEventListener('casemind:project', h);
     };
   }, [project]);
-  return [chats, activeId, {
+  const ready = hydrated === project;
+  return [ready ? chats : getChats(project), ready ? activeId : getActiveChatId(project), {
+    ready,
     save: (c) => setChats(project, c),
     setActive: (id) => setActiveChatId(project, id),
   }];

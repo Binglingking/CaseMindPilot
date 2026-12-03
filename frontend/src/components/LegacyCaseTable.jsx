@@ -46,14 +46,14 @@ export default function LegacyCaseTable({ cases = [] }) {
                 key={c.case_id}
                 style={{ cursor: 'pointer' }}
                 onClick={() => setSelectedCase(c)}
-                onMouseEnter={e => e.currentTarget.style.background = 'rgba(207,188,255,0.06)'}
+                onMouseEnter={e => e.currentTarget.style.background = 'rgba(var(--c-primary-rgb),0.06)'}
                 onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
               >
-                <td className="mono" style={{ color: '#948e9c' }}>{startIndex + idx + 1}</td>
+                <td className="mono" style={{ color: 'var(--c-text-4)' }}>{startIndex + idx + 1}</td>
                 <td>
                   <div style={{ fontWeight: 500 }}>{c.title || '(未命名)'}</div>
                 </td>
-                <td style={{ color: '#d8d3de', fontSize: 12 }}>{c.module || '-'} / {c.sub_item || '-'}</td>
+                <td style={{ color: 'var(--c-text-2)', fontSize: 12 }}>{c.module || '-'} / {c.sub_item || '-'}</td>
                 <td>{c.stage ? <span className="tag info">{c.stage}</span> : <span className="muted">-</span>}</td>
                 <td>{c.steps?.length ?? 0}</td>
                 <td>{c.priority ? <span className="tag warn">{c.priority}</span> : '-'}</td>
@@ -69,7 +69,7 @@ export default function LegacyCaseTable({ cases = [] }) {
         <div style={{
           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
           padding: '12px 0', marginTop: 12,
-          borderTop: '1px solid #2b292f',
+          borderTop: '1px solid var(--c-border)',
         }}>
           <div className="muted" style={{ fontSize: 12 }}>
             第 {currentPage} / {totalPages} 页 · 共 {cases.length} 条
@@ -109,7 +109,7 @@ export default function LegacyCaseTable({ cases = [] }) {
       {selectedCase && (
         <div
           style={{
-            position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)',
+            position: 'fixed', inset: 0, background: 'rgba(var(--c-shadow-rgb),0.7)',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             zIndex: 100,
           }}
@@ -125,7 +125,7 @@ export default function LegacyCaseTable({ cases = [] }) {
           >
             {/* 头部 */}
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, marginBottom: 20 }}>
-              <span className="mi" style={{ fontSize: 24, color: '#7fd9a8' }}>description</span>
+              <span className="mi" style={{ fontSize: 24, color: 'var(--c-ok)' }}>description</span>
               <div style={{ flex: 1 }}>
                 <div style={{ fontWeight: 600, fontSize: 18, marginBottom: 4 }}>
                   {selectedCase.title || '(未命名)'}
@@ -143,7 +143,7 @@ export default function LegacyCaseTable({ cases = [] }) {
             <div style={{
               display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
               gap: 12, marginBottom: 20, padding: 16,
-              background: 'rgba(15,13,19,0.3)', borderRadius: 8,
+              background: 'rgba(var(--c-deep-rgb),0.3)', borderRadius: 8,
             }}>
               <div>
                 <div className="muted" style={{ fontSize: 11, marginBottom: 4 }}>模块/子项</div>
@@ -178,7 +178,7 @@ export default function LegacyCaseTable({ cases = [] }) {
               <div style={{ marginBottom: 20 }}>
                 <div className="muted" style={{ fontSize: 12, marginBottom: 8, fontWeight: 500 }}>前置条件</div>
                 <div style={{
-                  padding: 12, background: 'rgba(207,188,255,0.05)',
+                  padding: 12, background: 'rgba(var(--c-primary-rgb),0.05)',
                   borderRadius: 6, fontSize: 13, lineHeight: 1.6,
                 }}>
                   {selectedCase.preconditions}
@@ -198,11 +198,11 @@ export default function LegacyCaseTable({ cases = [] }) {
                     style={{
                       display: 'grid', gridTemplateColumns: '40px 1fr 1fr',
                       gap: 12, padding: 12,
-                      background: 'rgba(15,13,19,0.3)', borderRadius: 6,
+                      background: 'rgba(var(--c-deep-rgb),0.3)', borderRadius: 6,
                       alignItems: 'start',
                     }}
                   >
-                    <div className="mono" style={{ color: '#cfbcff', fontWeight: 600 }}>
+                    <div className="mono" style={{ color: 'var(--c-primary)', fontWeight: 600 }}>
                       {s.index}
                     </div>
                     <div>
@@ -213,7 +213,7 @@ export default function LegacyCaseTable({ cases = [] }) {
                     </div>
                     <div>
                       <div className="muted" style={{ fontSize: 11, marginBottom: 4 }}>预期</div>
-                      <div style={{ fontSize: 13, lineHeight: 1.5, color: '#7fd9a8' }}>
+                      <div style={{ fontSize: 13, lineHeight: 1.5, color: 'var(--c-ok)' }}>
                         {s.expected || <span className="muted">—</span>}
                       </div>
                     </div>

@@ -46,6 +46,7 @@ def _format_case(c: NormalizedCaseUnit) -> str:
     ) or "    (无步骤)"
     return (
         f"- case_id: {c.case_id}\n"
+        f"  来源: {c.source_file} / {c.source_sheet} / 行 {c.source_row}\n"
         f"  module: {c.module}    sub_item: {c.sub_item_base}    stage: {c.stage or '(无)'}\n"
         f"  title: {c.title}\n"
         f"  preconditions: {c.preconditions or '(无)'}\n"
@@ -181,6 +182,12 @@ def extract(
     
     # 加载缓存（如果启用增量分析）
     cache = load_cache(batch.project) if incremental else None
+    if cache is not None:
+        cache.cases = {case.case_id: cache.cases[case.case_id]
+                       for case in batch.case_units if case.case_id in cache.cases}
+        cache.xmind_nodes = {leaf.node_id: cache.xmind_nodes[leaf.node_id]
+                             for leaf in batch.xmind_leaves if leaf.node_id in cache.xmind_nodes}
+    prompt_version = f"v2|{cfg.base_url}|{cfg.model}|{load_prompt('legacy/02_extract_signals.txt') or DEFAULT_SYSTEM}"
     if incremental and cache:
         stats = get_cache_stats(cache)
         logger.info(f"[Stage 2] 增量模式：已缓存 {stats['cached_cases']} 个用例, {stats['cached_xmind_nodes']} 个XMind节点")
@@ -222,8 +229,10 @@ def extract(
             skipped_count = 0
             for case in chunk:
                 # 构建用例内容指纹
-                content = f"{case.title}|{case.preconditions}|{str(case.step_pairs)}"
-                if is_case_analyzed(cache, case.case_id, content):
+                content = prompt_version + _format_case(case)
+                if (is_case_analyzed(cache, case.case_id, content)
+                        and cache.cases[case.case_id].stage2_signals is not None):
+                    all_signals.extend(cache.cases[case.case_id].stage2_signals)
                     skipped_count += 1
                 else:
                     filtered_chunk.append(case)
@@ -263,8 +272,10 @@ def extract(
         # 增量模式：更新缓存
         if incremental and cache and not err:
             for case in chunk:
-                content = f"{case.title}|{case.preconditions}|{str(case.step_pairs)}"
-                mark_case_analyzed(cache, case.case_id, content, signals_count=len([s for s in sigs if s.source_ref == case.case_id]))
+                content = prompt_version + _format_case(case)
+                outputs = [signal for signal in sigs if signal.source_ref == case.case_id]
+                mark_case_analyzed(cache, case.case_id, content, signals_count=len(outputs))
+                cache.cases[case.case_id].stage2_signals = outputs
         
         if err:
             errors.append(f"[case batch {batch_num}] {err}")
@@ -308,8 +319,10 @@ def extract(
             skipped_count = 0
             for leaf in chunk:
                 # 构建节点内容指纹
-                content = f"{leaf.title}|{'/'.join(leaf.path)}|{leaf.note or ''}"
-                if is_xmind_node_analyzed(cache, leaf.node_id, content):
+                content = prompt_version + _format_leaf(leaf)
+                if (is_xmind_node_analyzed(cache, leaf.node_id, content)
+                        and cache.xmind_nodes[leaf.node_id].stage2_signals is not None):
+                    all_signals.extend(cache.xmind_nodes[leaf.node_id].stage2_signals)
                     skipped_count += 1
                 else:
                     filtered_chunk.append(leaf)
@@ -349,8 +362,10 @@ def extract(
         # 增量模式：更新缓存
         if incremental and cache and not err:
             for leaf in chunk:
-                content = f"{leaf.title}|{'/'.join(leaf.path)}|{leaf.note or ''}"
-                mark_xmind_node_analyzed(cache, leaf.node_id, content, signals_count=len([s for s in sigs if s.source_ref == leaf.node_id]))
+                content = prompt_version + _format_leaf(leaf)
+                outputs = [signal for signal in sigs if signal.source_ref == leaf.node_id]
+                mark_xmind_node_analyzed(cache, leaf.node_id, content, signals_count=len(outputs))
+                cache.xmind_nodes[leaf.node_id].stage2_signals = outputs
         
         if err:
             errors.append(f"[xmind batch {batch_num}] {err}")

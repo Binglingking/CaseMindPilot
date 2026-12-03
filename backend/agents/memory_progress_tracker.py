@@ -16,7 +16,7 @@ class MemoryBuildProgress:
         self.project = project
         self.status = "idle"  # idle | running | paused | cancelled | completed | error
         self.current_step = 0
-        self.total_steps = 6
+        self.total_steps = 8
         self.step_name = ""
         self.processed_files = 0
         self.total_files = 0
@@ -39,6 +39,7 @@ class MemoryBuildProgress:
             self._pause_start = None
             self._paused_elapsed = 0.0
             self.total_files = total_files
+            self.current_step = 0
             self.processed_files = 0
             self.llm_calls = 0
             self.extracted_kps = 0
@@ -110,11 +111,13 @@ class MemoryBuildProgress:
         with self._lock:
             return self._should_cancel
 
-    def complete(self, error: Optional[str] = None):
+    def complete(self, error: Optional[str] = None, *, cancelled: bool = False):
         """Mark build as completed or errored."""
         with self._lock:
             self._update_elapsed()
-            if error:
+            if cancelled:
+                self.status = "cancelled"
+            elif error:
                 self.status = "error"
                 self.error = error
             else:

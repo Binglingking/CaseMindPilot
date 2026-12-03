@@ -21,7 +21,7 @@ export default function InferredReviewPanel({
       <div className="row" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
         <div>
           <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span className="mi" style={{ color: '#cfbcff' }}>auto_awesome</span>
+            <span className="mi" style={{ color: 'var(--c-primary)' }}>auto_awesome</span>
             历史反哺候选
           </h3>
           <div className="muted" style={{ marginTop: 4, fontSize: 12 }}>
@@ -57,12 +57,12 @@ export default function InferredReviewPanel({
           </button>
           {selectedInferred.size > 0 && (
             <>
-              <span style={{ fontSize: 12, color: '#948e9c' }}>已选择 {selectedInferred.size} 项</span>
+              <span style={{ fontSize: 12, color: 'var(--c-text-4)' }}>已选择 {selectedInferred.size} 项</span>
               <button className="primary" style={{ padding: '4px 12px', fontSize: 12 }} onClick={() => batchReviewInferred('accept')}>
                 <span className="mi" style={{ fontSize: 14, verticalAlign: -2, marginRight: 2 }}>check</span>
                 批量通过
               </button>
-              <button className="ghost" style={{ padding: '4px 12px', fontSize: 12, color: '#ffb4ab' }} onClick={() => batchReviewInferred('reject')}>
+              <button className="ghost" style={{ padding: '4px 12px', fontSize: 12, color: 'var(--c-bad-soft)' }} onClick={() => batchReviewInferred('reject')}>
                 <span className="mi" style={{ fontSize: 14, verticalAlign: -2, marginRight: 2 }}>close</span>
                 批量拒绝
               </button>
@@ -83,9 +83,9 @@ export default function InferredReviewPanel({
             const isPromoted = it.review_status === 'promoted';
             return (
             <div key={it.inferred_id} style={{
-              border: `1px solid ${isReadyAuto ? 'rgba(127,217,168,0.35)' : isPromoted ? 'rgba(207,188,255,0.35)' : '#2b292f'}`,
+              border: `1px solid ${isReadyAuto ? 'rgba(var(--c-ok-rgb),0.35)' : isPromoted ? 'rgba(var(--c-primary-rgb),0.35)' : 'var(--c-border)'}`,
               borderRadius: 8, padding: 12,
-              background: isReadyAuto ? 'rgba(127,217,168,0.06)' : isPromoted ? 'rgba(207,188,255,0.06)' : 'rgba(15,13,19,0.3)',
+              background: isReadyAuto ? 'rgba(var(--c-ok-rgb),0.06)' : isPromoted ? 'rgba(var(--c-primary-rgb),0.06)' : 'rgba(var(--c-deep-rgb),0.3)',
             }}>
               <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -94,16 +94,16 @@ export default function InferredReviewPanel({
                   )}
                   <span className="tag info mono">{it.type}</span>
                   <span className="tag mono">{it.module || '(无模块)'}</span>
-                  <span className="tag" style={{ color: it.confidence >= 0.9 ? '#7fd9a8' : it.confidence >= 0.6 ? '#e7c365' : '#ffb4ab', background: it.auto_accepted ? 'rgba(127,217,168,0.15)' : undefined }}>
+                  <span className="tag" style={{ color: it.confidence >= 0.9 ? 'var(--c-ok)' : it.confidence >= 0.6 ? 'var(--c-warn)' : 'var(--c-bad-soft)', background: it.auto_accepted ? 'rgba(var(--c-ok-rgb),0.15)' : undefined }}>
                     conf {(it.confidence ?? 0).toFixed(2)}
                   </span>
-                  {isReadyAuto && <span className="tag" style={{ background: 'rgba(127,217,168,0.18)', color: '#7fd9a8' }}><span className="mi" style={{ fontSize: 12, verticalAlign: -2, marginRight: 2 }}>auto_awesome</span>AI自动通过 · 待 Build</span>}
+                  {isReadyAuto && <span className="tag" style={{ background: 'rgba(var(--c-ok-rgb),0.18)', color: 'var(--c-ok)' }}><span className="mi" style={{ fontSize: 12, verticalAlign: -2, marginRight: 2 }}>auto_awesome</span>AI自动通过 · 待 Build</span>}
                   {isReadyManual && <span className="tag ok">已通过 · 待 Build</span>}
-                  {isPromoted && <span className="tag" style={{ background: 'rgba(207,188,255,0.18)', color: '#cfbcff' }}><span className="mi" style={{ fontSize: 12, verticalAlign: -2, marginRight: 2 }}>verified</span>已入库</span>}
+                  {isPromoted && <span className="tag" style={{ background: 'rgba(var(--c-primary-rgb),0.18)', color: 'var(--c-primary)' }}><span className="mi" style={{ fontSize: 12, verticalAlign: -2, marginRight: 2 }}>verified</span>已入库</span>}
                   {it.review_status === 'rejected' && <span className="tag err">已拒绝</span>}
                   {it.review_status === 'pending_review' && <span className="tag warn">待审</span>}
                   {it.aggregated_from?.length > 1 && (
-                    <span className="tag" style={{ background: 'rgba(207,188,255,0.12)', color: '#cfbcff', cursor: 'pointer' }} onClick={() => toggleSourceExpand(it.inferred_id)}>
+                    <span className="tag" style={{ background: 'rgba(var(--c-primary-rgb),0.12)', color: 'var(--c-primary)', cursor: 'pointer' }} onClick={() => toggleSourceExpand(it.inferred_id)}>
                       <span className="mi" style={{ fontSize: 12, verticalAlign: -2, marginRight: 2 }}>{expandedSources.has(it.inferred_id) ? 'unfold_less' : 'unfold_more'}</span>
                       {it.aggregated_from.length} 源聚合
                     </span>
@@ -115,7 +115,7 @@ export default function InferredReviewPanel({
               {editingInferredId === it.inferred_id ? (
                 <div style={{ marginBottom: 8 }}>
                   <textarea
-                    style={{ width: '100%', minHeight: 80, fontSize: 13, fontFamily: 'inherit', background: '#2b292f', color: '#e6e0e9', border: '1px solid #494551', borderRadius: 6, padding: 8 }}
+                    style={{ width: '100%', minHeight: 80, fontSize: 13, fontFamily: 'inherit', background: 'var(--c-border)', color: 'var(--c-text)', border: '1px solid var(--c-border-strong)', borderRadius: 6, padding: 8 }}
                     value={editingContent}
                     onChange={e => setEditingContent(e.target.value)}
                   />
@@ -125,7 +125,7 @@ export default function InferredReviewPanel({
                   </div>
                 </div>
               ) : (
-                <div style={{ fontSize: 13, color: '#e6e0e9', marginBottom: 6 }}>{it.content}</div>
+                <div style={{ fontSize: 13, color: 'var(--c-text)', marginBottom: 6 }}>{it.content}</div>
               )}
 
               {it.aliases?.length > 0 && (
@@ -138,15 +138,15 @@ export default function InferredReviewPanel({
                 </div>
               )}
               {it.source_summary && (
-                <div style={{ fontSize: 11.5, lineHeight: 1.6, marginBottom: 6, color: '#cfbcff', background: 'rgba(207,188,255,0.06)', padding: '6px 10px', borderRadius: 6 }}>
+                <div style={{ fontSize: 11.5, lineHeight: 1.6, marginBottom: 6, color: 'var(--c-primary)', background: 'rgba(var(--c-primary-rgb),0.06)', padding: '6px 10px', borderRadius: 6 }}>
                   <span className="mi" style={{ fontSize: 12, verticalAlign: -2, marginRight: 4 }}>summarize</span>
                   AI 总结依据：{it.source_summary}
                 </div>
               )}
 
               {expandedSources.has(it.inferred_id) && it.aggregated_from?.length > 0 && (
-                <div style={{ fontSize: 11, color: '#948e9c', marginBottom: 6, background: 'rgba(207,188,255,0.04)', padding: '6px 10px', borderRadius: 6 }}>
-                  <div style={{ color: '#cfbcff', marginBottom: 4, fontWeight: 500 }}>聚合自以下 {it.aggregated_from.length} 个来源：</div>
+                <div style={{ fontSize: 11, color: 'var(--c-text-4)', marginBottom: 6, background: 'rgba(var(--c-primary-rgb),0.04)', padding: '6px 10px', borderRadius: 6 }}>
+                  <div style={{ color: 'var(--c-primary)', marginBottom: 4, fontWeight: 500 }}>聚合自以下 {it.aggregated_from.length} 个来源：</div>
                   {it.aggregated_from.map((src, idx) => (
                     <div key={idx} className="mono" style={{ marginBottom: 2, paddingLeft: 8 }}>
                       {src.kind === 'case' ? '📋' : '🧠'} {src.file}
@@ -166,7 +166,7 @@ export default function InferredReviewPanel({
               <div className="row" style={{ gap: 6, marginTop: 10, justifyContent: 'flex-end' }}>
                 {it.review_status === 'pending_review' && (
                   <>
-                    <button className="ghost" style={{ padding: '4px 12px', fontSize: 12, color: '#ffb4ab' }} onClick={() => reviewInferred(it, 'reject')}>
+                    <button className="ghost" style={{ padding: '4px 12px', fontSize: 12, color: 'var(--c-bad-soft)' }} onClick={() => reviewInferred(it, 'reject')}>
                       <span className="mi" style={{ fontSize: 14, verticalAlign: -2, marginRight: 2 }}>close</span>
                       拒绝
                     </button>
@@ -178,7 +178,7 @@ export default function InferredReviewPanel({
                 )}
                 {isReadyAuto && (
                   <>
-                    <button className="ghost" style={{ padding: '4px 12px', fontSize: 12, color: '#e7c365' }} onClick={() => revokeAutoAccepted(it)} title="撤销自动通过，恢复为待审核状态">
+                    <button className="ghost" style={{ padding: '4px 12px', fontSize: 12, color: 'var(--c-warn)' }} onClick={() => revokeAutoAccepted(it)} title="撤销自动通过，恢复为待审核状态">
                       <span className="mi" style={{ fontSize: 14, verticalAlign: -2, marginRight: 2 }}>undo</span>
                       撤销
                     </button>
@@ -212,13 +212,13 @@ export default function InferredReviewPanel({
       )}
 
       {inferred.length > 0 && (
-        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginTop: 16, paddingTop: 12, borderTop: '1px solid #2b292f' }}>
+        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginTop: 16, paddingTop: 12, borderTop: '1px solid var(--c-border)' }}>
           <div className="muted" style={{ fontSize: 12 }}>
             显示 {((currentPage - 1) * pageSize) + 1}-{Math.min(currentPage * pageSize, inferred.length)} 条，共 {inferred.length} 条
           </div>
           <div className="row" style={{ gap: 8, alignItems: 'center' }}>
             <select value={pageSize} onChange={e => { setPageSize(Number(e.target.value)); goToPage(1); }}
-              style={{ background: '#2b292f', color: '#e6e0e9', border: '1px solid #494551', borderRadius: 4, padding: '4px 8px', fontSize: 12 }}>
+              style={{ background: 'var(--c-border)', color: 'var(--c-text)', border: '1px solid var(--c-border-strong)', borderRadius: 4, padding: '4px 8px', fontSize: 12 }}>
               <option value={5}>5条/页</option>
               <option value={10}>10条/页</option>
               <option value={20}>20条/页</option>

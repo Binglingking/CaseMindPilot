@@ -22,6 +22,7 @@ class NormalizedCaseUnit(BaseModel):
     file_id: str
     source_file: str
     source_row: int
+    source_sheet: str = ""
     suite: str
     module: str
     sub_item_base: str

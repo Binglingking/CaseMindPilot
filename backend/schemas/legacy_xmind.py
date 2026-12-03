@@ -25,6 +25,7 @@ class LegacyXMindNode(BaseModel):
     children_ids: list[str] = Field(default_factory=list)
     is_leaf: bool = False
     note: str = ""                        # XMind 节点附注（可选）
+    source_sheet: str = ""
 
 
 class LegacyXMindTree(BaseModel):
@@ -38,6 +39,7 @@ class LegacyXMindTree(BaseModel):
     root_id: str
     nodes: list[LegacyXMindNode] = Field(default_factory=list)
     parse_warnings: list[ParseWarning] = Field(default_factory=list)
+    parse_version: int = 1
     analyzed: bool = False                # 是否已通过五阶段分析
     analyzed_at: Optional[str] = None     # 最后分析时间（ISO8601）
 

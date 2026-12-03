@@ -27,6 +27,7 @@ memory/*/per_doc/
 memory/*/legacy/
 memory/*/versions/
 memory/*/references/
+memory/**/uploads/
 memory/*/knowledge_points.json
 memory/*/knowledge_points.seq.json
 memory/*/conflicts.json
@@ -41,6 +42,24 @@ memory/*/memory_prompt.txt
 memory/*/chunks.jsonl
 memory/*/.analysis_cache.json
 
+# SQLite 数据库文件（K8s 部署走 MySQL，本地库不进 git）
+memory/*.db
+memory/*.db-shm
+memory/*.db-wal
+# 数据库备份（迁移前手动备份，含真实用户数据，绝不入库）
+memory/*.db.bak_*
+data/
+memory/_global/features.json
+
+# 桌面端
+desktop/
+
+# 运行时状态
+.casemindpilot.runtime.json
+
+# ATP 生成物
+outputs/aitestpilot/
+
 # 向量索引
 vector_store/*.faiss
 vector_store/*.npy
@@ -53,6 +72,7 @@ outputs/xmind/*/
 outputs/testcases/*/
 outputs/**/*.json
 outputs/**/*.md
+outputs/**/*.pdf
 
 # 原始文档（用户自己的业务文档）
 docs/AI用例/
@@ -77,6 +97,11 @@ sync_*.py
 /test*.py
 !backend/tests/
 
+# JVM/进程崩溃日志与冒烟脚本构建产物
+hs_err_pid*.log
+replay_pid*.log
+frontend/.ssr-smoke-*
+
 # 环境变量
 .env
 .env.local
@@ -93,3 +118,16 @@ sync_*.py
 # OS
 Thumbs.db
 Desktop.ini
+
+# 本地业务资料与测试产物
+/memory/**
+!/memory/.gitkeep
+/outputs/**
+!/outputs/.gitkeep
+/.playwright-mcp/
+/docs/**
+!/docs/CHANGELOG.md
+!/docs/FRONTEND_AURORA.md
+!/docs/UI录制使用说明.md
+/.env.*
+!/.env.example

@@ -24,7 +24,19 @@ class Features(BaseModel):
     enable_legacy_inference: bool = False              # 启用反哺候选审核（写入 inferred_kps）
     enable_legacy_inference_auto_accept: bool = False  # 五阶段产出的高置信反哺直接写 KP（高风险，默认关）
     # ---- P4 / 飞书集成 ----
-    enable_feishu_integration: bool = False            # 飞书集成总开关（项目级细化在 memory/<project>/feishu.json）
+    enable_feishu_integration: bool = False
+    enable_aitestpilot: bool = False            # AI 自动化测试模块总开关
+    # ---- AITestPilot 子功能开关（受 enable_aitestpilot 总开关控制）----
+    # M0-4（2026-09-07 经用户确认）：M2-M4 链路依赖的 5 个默认开启（执行后可能
+    # 额外调 LLM/外发 webhook）；dual_mode / session_replay / ci_integration 保守默认关。
+    enable_atp_self_healing: bool = True           # 用例自愈引擎
+    enable_atp_dual_mode: bool = False              # 双模执行（快速/深度）
+    enable_atp_bug_clustering: bool = True          # Bug 智能聚类
+    enable_atp_session_replay: bool = False         # 会话回放
+    enable_atp_root_cause: bool = True              # 智能根因分析
+    enable_atp_risk_driven: bool = True             # 风险驱动测试
+    enable_atp_ci_integration: bool = False         # CI/CD 集成
+    enable_atp_api_platform: bool = True            # API 开放平台（含执行完成/覆盖率 webhook）
 
 
 class ContextBudget(BaseModel):
@@ -37,7 +49,7 @@ class ContextBudget(BaseModel):
 
 
 class Settings(BaseSettings):
-    app_name: str = "CaseMind"
+    app_name: str = "CaseMindPilot"
     docs_dir: Path = ROOT_DIR / "docs"
     memory_dir: Path = ROOT_DIR / "memory"
     vector_dir: Path = ROOT_DIR / "vector_store"

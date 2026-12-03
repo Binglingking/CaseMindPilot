@@ -76,17 +76,17 @@ export default function LegacyXMindTreeView({ tree }) {
             borderRadius: 6,
           }}
           onClick={() => hasChild && toggle(node.node_id)}
-          onMouseEnter={e => e.currentTarget.style.background = 'rgba(207,188,255,0.06)'}
+          onMouseEnter={e => e.currentTarget.style.background = 'rgba(var(--c-primary-rgb),0.06)'}
           onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
         >
           {hasChild ? (
-            <span className="mi" style={{ fontSize: 16, color: '#cfbcff' }}>
+            <span className="mi" style={{ fontSize: 16, color: 'var(--c-primary)' }}>
               {isCollapsed ? 'chevron_right' : 'expand_more'}
             </span>
           ) : (
-            <span className="mi" style={{ fontSize: 14, color: '#7fd9a8' }}>radio_button_unchecked</span>
+            <span className="mi" style={{ fontSize: 14, color: 'var(--c-ok)' }}>radio_button_unchecked</span>
           )}
-          <span style={{ fontSize: 13, color: '#e6e0e9' }}>{node.title || '(未命名)'}</span>
+          <span style={{ fontSize: 13, color: 'var(--c-text)' }}>{node.title || '(未命名)'}</span>
           {hasChild && (
             <span className="muted mono" style={{ fontSize: 11 }}>
               · {node.children_ids.length}
@@ -108,9 +108,9 @@ export default function LegacyXMindTreeView({ tree }) {
       <div style={{
         display: 'flex', alignItems: 'center', gap: 8,
         marginBottom: 12, padding: '8px 8px',
-        borderBottom: '1px solid #2b292f',
+        borderBottom: '1px solid var(--c-border)',
       }}>
-        <span className="mi" style={{ color: '#e7c365' }}>account_tree</span>
+        <span className="mi" style={{ color: 'var(--c-warn)' }}>account_tree</span>
         <span style={{ fontWeight: 500, flex: 1 }}>{tree.name}</span>
         <span className="tag info mono">{(tree.nodes || []).length} 节点</span>
         <button

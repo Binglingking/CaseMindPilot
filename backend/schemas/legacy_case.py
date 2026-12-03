@@ -40,6 +40,7 @@ class LegacyCase(BaseModel):
     creator: str = ""
     source_file: str                        # 上传的原始文件名
     source_row: int                         # 原 Excel 行号（1-based 含表头）
+    source_sheet: str = ""                  # 历史记录可能未保存工作表名
     extra: dict = Field(default_factory=dict)  # 未映射的额外列
 
 
@@ -55,5 +56,6 @@ class LegacyCaseFile(BaseModel):
     sheet_names: list[str] = Field(default_factory=list)
     column_mapping_used: dict = Field(default_factory=dict)
     parse_warnings: list[ParseWarning] = Field(default_factory=list)
+    parse_version: int = 1
     analyzed: bool = False                  # 是否已通过五阶段分析
     analyzed_at: Optional[str] = None       # 最后分析时间（ISO8601）

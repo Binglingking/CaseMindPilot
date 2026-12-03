@@ -1,5 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
+import useWorkbenchFocus from '../workbench/useWorkbenchFocus.js';
 import { api } from '../api.js';
+import { FileText, Folder, FolderOpen, FolderPlus, Network, Table2, UploadCloud } from 'lucide-react';
+import EmptyState from '../components/EmptyState.jsx';
+import PageHeader from '../components/PageHeader.jsx';
+import { Glyph, Panel, PanelHeading, RowTitle, ScrollTable, SearchField, SectionNav } from '../components/Workspace.jsx';
 import { useProject } from '../store.js';
 import LegacyExcelMappingDialog from '../components/LegacyExcelMappingDialog.jsx';
 import LegacyCaseTable from '../components/LegacyCaseTable.jsx';
@@ -24,18 +30,18 @@ function formatTime(ts) {
 }
 
 const EXT_COLORS = {
-  '.pdf':  { bg: 'rgba(255,180,171,0.14)', fg: '#ffb4ab' },
-  '.docx': { bg: 'rgba(131,165,255,0.14)', fg: '#9fb4ff' },
-  '.md':   { bg: 'rgba(127,217,168,0.14)', fg: '#7fd9a8' },
-  '.markdown': { bg: 'rgba(127,217,168,0.14)', fg: '#7fd9a8' },
-  '.txt':  { bg: 'rgba(203,196,210,0.12)', fg: '#cbc4d2' },
-  '.xmind': { bg: 'rgba(231,195,101,0.14)', fg: '#e7c365' },
-  '.json': { bg: 'rgba(131,165,255,0.14)', fg: '#9fb4ff' },
-  '.xlsx': { bg: 'rgba(127,217,168,0.14)', fg: '#7fd9a8' },
+  '.pdf':  { bg: 'rgba(var(--c-bad-soft-rgb),0.14)', fg: 'var(--c-bad-soft)' },
+  '.docx': { bg: 'var(--ui-wash)', fg: 'var(--c-primary)' },
+  '.md':   { bg: 'rgba(var(--c-ok-rgb),0.14)', fg: 'var(--c-ok)' },
+  '.markdown': { bg: 'rgba(var(--c-ok-rgb),0.14)', fg: 'var(--c-ok)' },
+  '.txt':  { bg: 'rgba(203,196,210,0.12)', fg: 'var(--c-text-2)' },
+  '.xmind': { bg: 'rgba(var(--c-warn-rgb),0.14)', fg: 'var(--c-warn)' },
+  '.json': { bg: 'var(--ui-wash)', fg: 'var(--c-primary)' },
+  '.xlsx': { bg: 'rgba(var(--c-ok-rgb),0.14)', fg: 'var(--c-ok)' },
 };
 
 function ExtTag({ ext, count }) {
-  const c = EXT_COLORS[ext] || { bg: 'rgba(207,188,255,0.12)', fg: '#cfbcff' };
+  const c = EXT_COLORS[ext] || { bg: 'rgba(var(--c-primary-rgb),0.12)', fg: 'var(--c-primary)' };
   return (
     <span className="tag mono" style={{ background: c.bg, color: c.fg, marginRight: 6, marginBottom: 4 }}>
       {ext.replace('.', '').toUpperCase()} · {count}
@@ -51,11 +57,11 @@ function ScanStream({ title, lines, running, onCollapse, collapsed }) {
     }
   }, [lines, collapsed]);
   return (
-    <div className="card" style={{ margin: '0 0 16px 0', border: '1px solid rgba(207,188,255,0.2)' }}>
+    <div className="card" style={{ margin: '0 0 16px 0', border: '1px solid rgba(var(--c-primary-rgb),0.2)' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <span className="mi" style={{
-            color: '#cfbcff', fontSize: 18,
+            color: 'var(--c-primary)', fontSize: 18,
             animation: running ? 'pulse 1.4s infinite' : 'none',
           }}>auto_awesome</span>
           <span style={{ fontWeight: 600 }}>{title}</span>
@@ -83,113 +89,43 @@ function ScanStream({ title, lines, running, onCollapse, collapsed }) {
   );
 }
 
-function FolderRow({ project, folder, onRemove, onOpenFile }) {
-  const [open, setOpen] = useState(false);
-  const [files, setFiles] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [err, setErr] = useState('');
-
-  async function toggle() {
-    const next = !open;
-    setOpen(next);
-    if (next && files === null) {
-      setLoading(true);
-      try {
-        const r = await api.listFolderFiles(project, folder.path);
-        setFiles(r.files || []);
-      } catch (e) { setErr(String(e.message || e)); setFiles([]); }
-      setLoading(false);
-    }
-  }
-
-  return (
-    <div style={{ borderBottom: '1px solid #211f24' }}>
-      <div
-        className="folder-row"
-        style={{ cursor: 'pointer' }}
-        onClick={toggle}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-          <span className="mi" style={{ fontSize: 16 }}>
-            {open ? 'expand_more' : 'chevron_right'}
-          </span>
-          <span className="mi">{folder.exists ? 'folder' : 'folder_off'}</span>
-          <span style={{ wordBreak: 'break-all', fontSize: 13 }}>{folder.path}</span>
-        </div>
-        <div style={{ color: '#d8d3de' }}>{formatSize(folder.total_size)}</div>
-        <div style={{ color: '#b5afbd', fontSize: 12.5 }}>
-          {folder.file_count} 个文件
-        </div>
-        <div>
-          {Object.entries(folder.by_ext || {}).slice(0, 1).map(([ext, cnt]) => (
-            <ExtTag key={ext} ext={ext} count={cnt} />
-          ))}
-        </div>
-        <div style={{ textAlign: 'right' }}>
-          <button
-            className="danger-ghost"
-            onClick={(e) => { e.stopPropagation(); onRemove(folder.path); }}
-          >移除</button>
-        </div>
-      </div>
-
-      {open && (
-        <div style={{ padding: '8px 40px 16px 48px', background: 'rgba(15,13,19,0.3)' }}>
-          <div style={{ marginBottom: 8 }}>
-            {Object.entries(folder.by_ext || {})
-              .sort((a, b) => b[1] - a[1])
-              .map(([ext, cnt]) => <ExtTag key={ext} ext={ext} count={cnt} />)}
-          </div>
-          {loading && <p className="muted">加载中...</p>}
-          {err && <p className="err">{err}</p>}
-          {files && !loading && (
-            <div style={{ overflowX: 'auto' }}>
-              <table>
-                <thead>
-                  <tr>
-                    <th>文件名</th>
-                    <th>相对路径</th>
-                    <th>大小</th>
-                    <th>修改时间</th>
-                    <th>格式</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {files.map((x, i) => (
-                    <tr key={x.abs_path || i}>
-                      <td>
-                        <a
-                          onClick={(e) => { e.preventDefault(); onOpenFile(x.abs_path, x.name); }}
-                          style={{ color: '#e0d2ff', cursor: 'pointer', textDecoration: 'none' }}
-                          title={`打开 ${x.abs_path}`}
-                          href="#"
-                        >
-                          <span className="mi" style={{ fontSize: 14, verticalAlign: -2, marginRight: 6, color: '#cfbcff' }}>description</span>
-                          <span style={{ borderBottom: '1px dashed rgba(207,188,255,0.4)' }}>{x.name || '-'}</span>
-                          <span className="mi" style={{ fontSize: 12, verticalAlign: -1, marginLeft: 4, color: '#948e9c' }}>open_in_new</span>
-                        </a>
-                      </td>
-                      <td style={{ color: '#b5afbd' }}>{x.rel_path || '-'}</td>
-                      <td>{formatSize(x.size)}</td>
-                      <td>{formatTime(x.mtime)}</td>
-                      <td><span className="tag info mono">{(x.ext || '').replace('.', '').toUpperCase()}</span></td>
-                    </tr>
-                  ))}
-                  {files.length === 0 && (
-                    <tr><td colSpan={5} className="muted" style={{ textAlign: 'center' }}>该目录下无支持格式的文件</td></tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
+function FolderFiles({ project, folder, onRemove, onOpenFile, embedded }) {
+  const [query, setQuery] = useState('');
+  const [result, setResult] = useState({ files: null, error: '' });
+  useEffect(() => {
+    let alive = true;
+    setResult({ files: null, error: '' });
+    api.listFolderFiles(project, folder.path).then(data => {
+      if (alive) setResult({ files: data.files || [], error: '' });
+    }).catch(error => { if (alive) setResult({ files: [], error: error.message || String(error) }); });
+    return () => { alive = false; };
+  }, [project, folder.path, folder.file_count, folder.total_size]);
+  const visible = result.files?.filter(file => `${file.name || ''} ${file.rel_path || ''}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const content = <>
+    <PanelHeading title={folder.path.split(/[\\/]/).filter(Boolean).at(-1) || folder.path} description={folder.path} actions={<button type="button" className="danger-ghost" onClick={() => onRemove(folder.path)}>移除目录</button>} />
+    <div className="ui-toolbar folder-file-toolbar">
+      <SearchField value={query} onChange={setQuery} placeholder="按文件名筛选…" />
+      <span className="ui-note" role="status">{query.trim() && visible ? `${visible.length} / ` : ''}{folder.file_count ?? 0} 个文件 · {formatSize(folder.total_size)}</span>
     </div>
-  );
+    {result.error ? <p className="ui-notice ui-notice-error" role="alert">{result.error}</p> : result.files === null ? <p className="ui-note" role="status">正在读取文档…</p> : visible.length ? <ScrollTable label="需求文档">
+      <table className="ui-table document-table"><thead><tr><th>文件名</th><th>大小</th><th>更新时间</th><th>操作</th></tr></thead><tbody>{visible.map((file, index) => <tr key={file.abs_path || index}>
+        <td>
+          <RowTitle title={file.name || '—'} description={file.rel_path !== file.name ? file.rel_path : undefined} icon={FileText} />
+          {Number(file.mtime) > 0 && <span className="folder-mobile-time">{formatTime(file.mtime)}</span>}
+        </td>
+        <td>{formatSize(file.size)}</td>
+        <td>{formatTime(file.mtime)}</td>
+        <td><button type="button" className="btn-sm" aria-label={`打开 ${file.name || '文档'}`} onClick={() => onOpenFile(file.abs_path, file.name)}>打开</button></td>
+      </tr>)}</tbody></table>
+    </ScrollTable> : <EmptyState message={query ? '没有匹配的文档' : '该目录下无支持格式的文件'} icon="description" />}
+    {Object.keys(folder.by_ext || {}).length > 0 && <div className="ui-actions folder-file-types">{Object.entries(folder.by_ext).sort((left, right) => right[1] - left[1]).map(([ext, count]) => <ExtTag key={ext} ext={ext} count={count} />)}</div>}
+  </>;
+  return embedded ? <section className="folder-files">{content}</section> : <Panel>{content}</Panel>;
 }
 
-function RequirementsTab({ project }) {
-  const [folders, setFolders] = useState([]);
+export function RequirementsTab({ project, focus, workbenchView }) {
+  const [folders, setFolders] = useState(null);
+  const [selectedPath, setSelectedPath] = useState('');
   const [path, setPath] = useState('');
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
@@ -198,6 +134,10 @@ function RequirementsTab({ project }) {
   const [drag, setDrag] = useState(false);
   const streamTimer = useRef(null);
   const fileInputRef = useRef(null);
+  const uploadButtonRef = useRef(null);
+  const directoryInputRef = useRef(null);
+  useWorkbenchFocus(uploadButtonRef, focus === 'upload-documents' && Boolean(project));
+  useWorkbenchFocus(directoryInputRef, focus === 'register-folder');
 
   async function refresh() {
     setErr('');
@@ -308,58 +248,21 @@ function RequirementsTab({ project }) {
     setBusy(false);
   }
 
-  const totalFiles = folders.reduce((a, f) => a + (Number(f.file_count) || 0), 0);
-  const totalSize = folders.reduce((a, f) => a + (Number(f.total_size) || 0), 0);
+  const directories = folders || [];
+  const totalFiles = directories.reduce((a, f) => a + (Number(f.file_count) || 0), 0);
+  const totalSize = directories.reduce((a, f) => a + (Number(f.total_size) || 0), 0);
 
   const extDist = useMemo(() => {
     const m = {};
-    folders.forEach(f => Object.entries(f.by_ext || {}).forEach(([k, v]) => { m[k] = (m[k] || 0) + v; }));
+    folders?.forEach(f => Object.entries(f.by_ext || {}).forEach(([k, v]) => { m[k] = (m[k] || 0) + v; }));
     const total = Object.values(m).reduce((a, b) => a + b, 0) || 1;
     return Object.entries(m).sort((a, b) => b[1] - a[1]).map(([ext, cnt]) => ({ ext, cnt, pct: cnt / total }));
   }, [folders]);
 
-  return (
-    <div>
-      <div className="card" style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-        <span className="mi" style={{ color: '#cfbcff' }}>create_new_folder</span>
-        <input
-          type="text" style={{ flex: 1, minWidth: 'auto' }}
-          placeholder="粘贴本地文件夹绝对路径，例如 D:\docs\项目需求"
-          value={path}
-          onChange={e => setPath(e.target.value)}
-          onKeyDown={e => e.key === 'Enter' && add()}
-        />
-        <button className="primary" onClick={add} disabled={busy || !project}>
-          <span className="mi" style={{ fontSize: 16, verticalAlign: -3, marginRight: 4 }}>add</span>
-          添加并扫描
-        </button>
-      </div>
-
-      <div
-        className={`dropzone ${drag ? 'drag' : ''}`}
-        onDragOver={e => { e.preventDefault(); setDrag(true); }}
-        onDragLeave={() => setDrag(false)}
-        onDrop={e => { e.preventDefault(); setDrag(false); upload(Array.from(e.dataTransfer.files || [])); }}
-        onClick={() => fileInputRef.current?.click()}
-        style={{ margin: '12px 0' }}
-      >
-        <span className="mi" style={{ fontSize: 28, color: '#7fd9a8' }}>upload_file</span>
-        <div style={{ marginTop: 8, color: drag ? '#7fd9a8' : '#d8d3de', fontSize: 14 }}>
-          拖拽<b>需求文档</b>到此处，或点击上传
-        </div>
-        <div className="muted" style={{ marginTop: 6 }}>
-          支持 .md / .docx / .pdf / .txt / .markdown · 文件将保存到项目 uploads 目录并自动注册
-        </div>
-        <input
-          ref={fileInputRef}
-          type="file" multiple accept=".md,.markdown,.docx,.pdf,.txt"
-          style={{ display: 'none' }}
-          onChange={e => { upload(Array.from(e.target.files || [])); e.target.value = ''; }}
-        />
-      </div>
-      {msg && <p className="ok">{msg}</p>}
-      {err && <p className="err">{err}</p>}
-
+  const folder = directories.find(item => item.path === selectedPath) || directories[0];
+  const feedback = <>
+      {msg && <p className="ui-notice" role="status">{msg}</p>}
+      {err && <p className="ui-notice ui-notice-error" role="alert">{err}</p>}
       {scan && (
         <ScanStream
           title={scan.title}
@@ -369,11 +272,71 @@ function RequirementsTab({ project }) {
           onCollapse={() => setScan(s => s ? { ...s, collapsed: !s.collapsed } : s)}
         />
       )}
+  </>;
+  const registrationForm = (<form className="ui-stack folder-add" onSubmit={event => { event.preventDefault(); if (!busy) add(); }}>
+            <input ref={directoryInputRef} type="text" aria-label="本地文件夹绝对路径" placeholder="粘贴本地文件夹绝对路径" value={path} onChange={event => setPath(event.target.value)} />
+            <button type="submit" className="btn-primary" disabled={busy || !project || !path.trim()}>添加并扫描</button>
+          </form>);
+  const uploadBox = (<Panel className={`folder-upload ${drag ? 'drag' : ''}`}>
+            <div className="folder-upload-inner" onDragOver={event => { event.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)} onDrop={event => { event.preventDefault(); setDrag(false); if (!busy) upload(Array.from(event.dataTransfer.files || [])); }}>
+              <Glyph icon={UploadCloud} />
+              <div className="folder-upload-copy"><h3>{workbenchView ? '将需求文档拖到这里' : '上传需求文档'}</h3><p>支持 PDF、Word、Markdown 与纯文本。上传后自动注册到项目 uploads 目录。</p></div>
+              <button ref={uploadButtonRef} className="ui-button ui-button-soft" type="button" disabled={busy || !project} onClick={() => fileInputRef.current?.click()}>{busy ? '处理中…' : '选择文件'}</button>
+              <input ref={fileInputRef} type="file" hidden multiple accept=".md,.markdown,.docx,.pdf,.txt" onChange={event => { upload(Array.from(event.target.files || [])); event.target.value = ''; }} />
+            </div>
+          </Panel>);
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 2fr', gap: 16, marginBottom: 16 }}>
+  if (workbenchView) return <>
+    {feedback}
+    <div className="knowledge-intake">
+      <div>
+        {workbenchView === 'upload' && uploadBox}
+        {workbenchView === 'register' && <div className="knowledge-form"><h3>登记本地目录</h3><p className="ui-note">输入服务所在电脑上的文件夹绝对路径。</p>{registrationForm}</div>}
+        {workbenchView === 'browse' && <label className="knowledge-field">需求目录
+          <select value={folder?.path || ''} disabled={!directories.length} onChange={e => setSelectedPath(e.target.value)}>
+            {!folder && <option value="">暂无目录</option>}
+            {directories.map(item => <option key={item.path} value={item.path}>{item.path}</option>)}
+          </select>
+        </label>}
+      </div>
+      {workbenchView !== 'browse' && <aside className="knowledge-sources">
+        <h3>已登记目录</h3>
+        {directories.slice(0, 3).map(item => <div key={item.path} title={item.path}><Folder size={15} aria-hidden="true" /><span>{item.path.split(/[\\/]/).filter(Boolean).at(-1) || item.path}</span><small>{item.file_count ?? 0} 个文件</small></div>)}
+        {!directories.length && <p className="ui-note">{err ? '目录读取失败' : folders === null ? '正在读取目录…' : '当前项目暂无目录'}</p>}
+        {directories.length > 0 && <p className="ui-note">共 {directories.length} 个目录 · {totalFiles} 个文件</p>}
+      </aside>}
+    </div>
+    {err && <button type="button" className="btn-sm" onClick={refresh}>重新读取目录</button>}
+    {workbenchView === 'browse' && folder && <FolderFiles key={folder.path} project={project} folder={folder} onRemove={remove} onOpenFile={openFile} />}
+  </>;
+  return (
+    <div>
+      {feedback}
+      <Panel className="folder-browser">
+        <aside className="folder-sources" aria-label="需求目录">
+          <PanelHeading title="需求目录" />
+          <div className="ui-selection-list">{directories.map(item => <button type="button" onClick={() => setSelectedPath(item.path)} key={item.path} aria-pressed={item.path === folder?.path} className="ui-selection-item" title={item.path}>
+            <RowTitle title={item.path.split(/[\\/]/).filter(Boolean).at(-1) || item.path} description={`${item.file_count ?? 0} 个文件`} icon={item.path === folder?.path ? FolderOpen : Folder} />
+          </button>)}</div>
+          {folder && <label className="folder-mobile-picker">选择目录
+            <select value={folder.path} onChange={event => setSelectedPath(event.target.value)}>
+              {directories.map(item => <option key={item.path} value={item.path}>{item.path.split(/[\\/]/).filter(Boolean).at(-1) || item.path}（{item.file_count ?? 0}）</option>)}
+            </select>
+          </label>}
+          {!directories.length && <p className="ui-note" role="status">{err ? '目录读取失败' : folders === null ? '正在读取目录…' : '暂无目录'}</p>}
+          {err && <button type="button" className="btn-sm" onClick={refresh}>重新读取目录</button>}
+          <details className="case-more folder-add-details" open={focus === 'register-folder' || undefined}><summary><FolderPlus size={16} aria-hidden="true" />添加本地目录</summary>{registrationForm}</details>
+        </aside>
+        <div className="folder-main">
+          {folder ? <FolderFiles key={folder.path} project={project} folder={folder} onRemove={remove} onOpenFile={openFile} embedded /> : <EmptyState message={project ? '在这里浏览目录中的需求文档。' : '请选择要管理目录的项目。'} icon="folder_open" />}
+          {uploadBox}
+        </div>
+      </Panel>
+      {!!directories.length && <details className="case-more document-overview"><summary>目录统计 <span className="ui-note">{directories.length} 个目录 · {totalFiles.toLocaleString()} 个文件 · {formatSize(totalSize)}</span></summary>
+      <div className="document-stats">
         <div className="stat-card">
           <div className="stat-label">已添加路径</div>
-          <div className="stat-value">{folders.length}</div>
+          <div className="stat-value">{directories.length}</div>
         </div>
         <div className="stat-card">
           <div className="stat-label">总文件数</div>
@@ -385,14 +348,14 @@ function RequirementsTab({ project }) {
             {extDist.length === 0 && <span className="muted">—</span>}
             {extDist.map(({ ext, cnt, pct }) => (
               <div key={ext} style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
-                <span className="mono" style={{ width: 44, color: '#d8d3de', fontSize: 12 }}>{ext.replace('.', '').toUpperCase()}</span>
-                <div style={{ flex: 1, height: 6, background: 'rgba(255,255,255,0.06)', borderRadius: 3, overflow: 'hidden' }}>
+                <span className="mono" style={{ width: 44, color: 'var(--c-text-2)', fontSize: 12 }}>{ext.replace('.', '').toUpperCase()}</span>
+                <div style={{ flex: 1, height: 6, background: 'rgba(var(--c-hover-rgb),0.06)', borderRadius: 3, overflow: 'hidden' }}>
                   <div style={{
                     width: `${Math.max(pct * 100, 4)}%`, height: '100%',
-                    background: 'linear-gradient(90deg, #6750a4, #cfbcff)',
+                    background: 'var(--c-primary)',
                   }} />
                 </div>
-                <span className="mono" style={{ fontSize: 12, color: '#b5afbd', width: 50, textAlign: 'right' }}>
+                <span className="mono" style={{ fontSize: 12, color: 'var(--c-text-3)', width: 50, textAlign: 'right' }}>
                   {cnt.toLocaleString()}
                 </span>
               </div>
@@ -401,24 +364,7 @@ function RequirementsTab({ project }) {
         </div>
       </div>
 
-      <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
-        <div className="folder-row head">
-          <div>路径 / 名称</div>
-          <div>大小</div>
-          <div>文件数</div>
-          <div>主要格式</div>
-          <div></div>
-        </div>
-        {folders.length === 0
-          ? <div style={{ padding: 32, textAlign: 'center' }} className="muted">暂无路径</div>
-          : folders.map(f => (
-              <FolderRow key={f.path} project={project} folder={f} onRemove={remove} onOpenFile={openFile} />
-            ))
-        }
-        <div style={{ padding: '10px 16px', borderTop: '1px solid #211f24', color: '#948e9c', fontSize: 12, fontFamily: '"Space Grotesk", monospace' }}>
-          合计 {folders.length} 个路径 · {totalFiles.toLocaleString()} 文件 · {formatSize(totalSize)}
-        </div>
-      </div>
+      </details>}
     </div>
   );
 }
@@ -635,31 +581,18 @@ function LegacyCaseTab({ project, llm, selectedModel, setSelectedModel, defaultM
   
   return (
     <div>
-      <div
-        className={`dropzone ${drag ? 'drag' : ''}`}
-        onDragOver={e => { e.preventDefault(); setDrag(true); }}
-        onDragLeave={() => setDrag(false)}
-        onDrop={e => {
-          e.preventDefault(); setDrag(false);
-          upload(Array.from(e.dataTransfer.files || []));
-        }}
-        onClick={() => fileInputRef.current?.click()}
-        style={{ marginBottom: 12 }}
-      >
-        <span className="mi" style={{ fontSize: 28, color: '#7fd9a8' }}>table_chart</span>
-        <div style={{ marginTop: 8, color: drag ? '#7fd9a8' : '#d8d3de', fontSize: 14 }}>
-          拖拽历史 <b>Excel 用例</b>到此处，或点击上传 · 团队 10 列模板
+      <Panel className={`folder-upload historic-upload ${drag ? 'drag' : ''}`}>
+        <div className="folder-upload-inner"
+          onDragOver={event => { event.preventDefault(); setDrag(true); }}
+          onDragLeave={() => setDrag(false)}
+          onDrop={event => { event.preventDefault(); setDrag(false); if (!busy) upload(Array.from(event.dataTransfer.files || [])); }}>
+          <Glyph icon={Table2} />
+          <div className="folder-upload-copy"><h3>上传历史用例</h3><p>拖入 Excel 文件或选择文件。首次遇到新表头时可确认列映射。</p></div>
+          <button className="ui-button ui-button-soft" type="button" disabled={busy || !project} onClick={() => fileInputRef.current?.click()}>选择文件</button>
+          <input ref={fileInputRef} type="file" multiple hidden accept=".xlsx,.xls"
+            onChange={event => { upload(Array.from(event.target.files || [])); event.target.value = ''; }} />
         </div>
-        <div className="muted" style={{ marginTop: 6 }}>
-          首次见到新表头会弹出列映射确认；同字节内容重复上传会跳过。
-        </div>
-        <input
-          ref={fileInputRef}
-          type="file" multiple accept=".xlsx,.xls"
-          style={{ display: 'none' }}
-          onChange={e => { upload(Array.from(e.target.files || [])); e.target.value = ''; }}
-        />
-      </div>
+      </Panel>
 
       <div style={{ display: 'flex', gap: 8, marginBottom: 12, alignItems: 'center', flexWrap: 'wrap' }}>
         <AiModelSelect
@@ -680,9 +613,13 @@ function LegacyCaseTab({ project, llm, selectedModel, setSelectedModel, defaultM
         <label className="row" style={{ gap: 6, alignItems: 'center', cursor: 'pointer', marginLeft: 8 }}>
           <input
             type="checkbox"
-            checked={incremental}
-            onChange={(e) => setIncremental(e.target.checked)}
-            disabled={busy || skipExtract}
+            checked={incremental && !skipExtract}
+            onChange={(e) => {
+              // bug单#14：两项互斥（单选），勾选增量时取消跳过LLM
+              setIncremental(e.target.checked);
+              if (e.target.checked) setSkipExtract(false);
+            }}
+            disabled={busy}
           />
           <span style={{ fontSize: 12 }} title="只分析新增或变更的用例/XMind，大幅降低API费用">
             增量分析（推荐）
@@ -692,7 +629,11 @@ function LegacyCaseTab({ project, llm, selectedModel, setSelectedModel, defaultM
           <input
             type="checkbox"
             checked={skipExtract}
-            onChange={(e) => setSkipExtract(e.target.checked)}
+            onChange={(e) => {
+              // bug单#14：两项互斥（单选），勾选跳过LLM时取消增量分析
+              setSkipExtract(e.target.checked);
+              if (e.target.checked) setIncremental(false);
+            }}
             disabled={busy}
           />
           <span style={{ fontSize: 12 }} title="跳过LLM信号抽取，仅更新风格画像，不产生API费用">
@@ -717,7 +658,7 @@ function LegacyCaseTab({ project, llm, selectedModel, setSelectedModel, defaultM
       {msg && <p className="ok">{msg}</p>}
       {err && <p className="err">{err}</p>}
 
-      <div className="card" style={{ padding: 0, overflow: 'hidden', margin: 0 }}>
+      <div className="card ui-legacy-table" role="region" aria-label="文件与历史记录" tabIndex={0} style={{ padding: 0, margin: 0 }}>
         <div className="folder-row head" style={{ gridTemplateColumns: '1fr 100px 100px 160px 60px' }}>
           <div>文件名 · @别名</div>
           <div>用例数</div>
@@ -738,13 +679,13 @@ function LegacyCaseTab({ project, llm, selectedModel, setSelectedModel, defaultM
               className="folder-row"
               style={{ gridTemplateColumns: '1fr 100px 100px 160px 60px', cursor: 'pointer' }}
               onClick={() => toggle(f.file_id)}
-              onMouseEnter={e => e.currentTarget.style.background = 'rgba(207,188,255,0.06)'}
+              onMouseEnter={e => e.currentTarget.style.background = 'rgba(var(--c-primary-rgb),0.06)'}
               onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                <span className="mi" style={{ color: '#7fd9a8' }}>table_chart</span>
+                <span className="mi" style={{ color: 'var(--c-ok)' }}>table_chart</span>
                 <span style={{ fontSize: 13 }}>{f.name}</span>
-                <code className="mono" style={{ fontSize: 11, color: '#cfbcff', background: 'rgba(207,188,255,0.08)', padding: '2px 6px', borderRadius: 4 }}>
+                <code className="mono" style={{ fontSize: 11, color: 'var(--c-primary)', background: 'rgba(var(--c-primary-rgb),0.08)', padding: '2px 6px', borderRadius: 4 }}>
                   @{baseName}
                 </code>
                 {f.analyzed && (
@@ -755,7 +696,7 @@ function LegacyCaseTab({ project, llm, selectedModel, setSelectedModel, defaultM
               </div>
               <div>{f.case_count ?? 0}</div>
               <div>{formatSize(f.size)}</div>
-              <div style={{ color: '#b5afbd', fontSize: 12.5 }}>{f.uploaded_at || '-'}</div>
+              <div style={{ color: 'var(--c-text-3)', fontSize: 12.5 }}>{f.uploaded_at || '-'}</div>
               <div style={{ textAlign: 'right' }}>
                 <button
                   className="danger-ghost"
@@ -800,7 +741,7 @@ function LegacyCaseTab({ project, llm, selectedModel, setSelectedModel, defaultM
       {selectedFileId && casesByFid[selectedFileId] && (
         <div
           style={{
-            position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)',
+            position: 'fixed', inset: 0, background: 'rgba(var(--c-shadow-rgb),0.7)',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             zIndex: 100,
           }}
@@ -819,7 +760,7 @@ function LegacyCaseTab({ project, llm, selectedModel, setSelectedModel, defaultM
               const file = files.find(f => f.file_id === selectedFileId);
               return (
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, marginBottom: 20 }}>
-                  <span className="mi" style={{ fontSize: 24, color: '#7fd9a8' }}>table_chart</span>
+                  <span className="mi" style={{ fontSize: 24, color: 'var(--c-ok)' }}>table_chart</span>
                   <div style={{ flex: 1 }}>
                     <div style={{ fontWeight: 600, fontSize: 18, marginBottom: 4 }}>
                       {file?.name || '未知文件'}
@@ -881,12 +822,12 @@ function LegacyMappingManagerDialog({ store, files, onEdit, onClose }) {
 
   return (
     <div style={{
-      position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)',
+      position: 'fixed', inset: 0, background: 'rgba(var(--c-shadow-rgb),0.6)',
       display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 90,
     }}>
       <div className="card" style={{ width: 760, maxHeight: '85vh', overflow: 'auto', margin: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
-          <span className="mi" style={{ color: '#cfbcff', fontSize: 22 }}>view_column</span>
+          <span className="mi" style={{ color: 'var(--c-primary)', fontSize: 22 }}>view_column</span>
           <div style={{ flex: 1 }}>
             <div style={{ fontWeight: 600, fontSize: 16 }}>列映射管理</div>
             <div className="muted" style={{ fontSize: 12 }}>
@@ -908,13 +849,13 @@ function LegacyMappingManagerDialog({ store, files, onEdit, onClose }) {
               const mappedCount = Object.values(m.header_to_standard || {}).filter(Boolean).length;
               return (
                 <div key={fp} style={{
-                  border: '1px solid #2b292f', borderRadius: 8, padding: 12,
-                  background: 'rgba(15,13,19,0.3)',
+                  border: '1px solid var(--c-border)', borderRadius: 8, padding: 12,
+                  background: 'rgba(var(--c-deep-rgb),0.3)',
                 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
                     <code className="mono" style={{
-                      fontSize: 11, color: '#cfbcff',
-                      background: 'rgba(207,188,255,0.08)',
+                      fontSize: 11, color: 'var(--c-primary)',
+                      background: 'rgba(var(--c-primary-rgb),0.08)',
                       padding: '2px 6px', borderRadius: 4,
                     }}>{fp.slice(0, 12)}</code>
                     <span className={m.confirmed ? 'tag ok' : 'tag warn'}>
@@ -939,12 +880,12 @@ function LegacyMappingManagerDialog({ store, files, onEdit, onClose }) {
                   )}
                   <div style={{
                     display: 'grid', gridTemplateColumns: '1fr 1fr',
-                    gap: '4px 12px', fontSize: 12, color: '#cbc4d2',
+                    gap: '4px 12px', fontSize: 12, color: 'var(--c-text-2)',
                   }}>
                     {headers.map(h => (
                       <div key={h} style={{ display: 'flex', justifyContent: 'space-between' }}>
-                        <span className="mono" style={{ color: '#e6e0e9' }}>{h}</span>
-                        <span style={{ color: m.header_to_standard[h] ? '#7fd9a8' : '#948e9c' }}>
+                        <span className="mono" style={{ color: 'var(--c-text)' }}>{h}</span>
+                        <span style={{ color: m.header_to_standard[h] ? 'var(--c-ok)' : 'var(--c-text-4)' }}>
                           → {m.header_to_standard[h] || '（忽略）'}
                         </span>
                       </div>
@@ -956,7 +897,7 @@ function LegacyMappingManagerDialog({ store, files, onEdit, onClose }) {
           </div>
         )}
 
-        <div style={{ marginTop: 16, paddingTop: 12, borderTop: '1px solid #2b292f' }}>
+        <div style={{ marginTop: 16, paddingTop: 12, borderTop: '1px solid var(--c-border)' }}>
           <div className="muted mono" style={{
             fontSize: 11, letterSpacing: '0.14em', textTransform: 'uppercase', marginBottom: 8,
           }}>
@@ -977,10 +918,10 @@ function LegacyMappingManagerDialog({ store, files, onEdit, onClose }) {
               }}>
                 附加同义词
               </div>
-              <div style={{ fontSize: 12, color: '#cbc4d2' }}>
+              <div style={{ fontSize: 12, color: 'var(--c-text-2)' }}>
                 {Object.entries(extraSynonyms).map(([std, syns]) => (
                   <div key={std} style={{ marginBottom: 4 }}>
-                    <span className="mono" style={{ color: '#e6e0e9' }}>{std}</span>
+                    <span className="mono" style={{ color: 'var(--c-text)' }}>{std}</span>
                     <span className="muted">: {(syns || []).join('、')}</span>
                   </div>
                 ))}
@@ -1054,36 +995,23 @@ function LegacyXMindTab({ project }) {
 
   return (
     <div>
-      <div
-        className={`dropzone ${drag ? 'drag' : ''}`}
-        onDragOver={e => { e.preventDefault(); setDrag(true); }}
-        onDragLeave={() => setDrag(false)}
-        onDrop={e => {
-          e.preventDefault(); setDrag(false);
-          upload(Array.from(e.dataTransfer.files || []));
-        }}
-        onClick={() => fileInputRef.current?.click()}
-        style={{ marginBottom: 12 }}
-      >
-        <span className="mi" style={{ fontSize: 28, color: '#e7c365' }}>account_tree</span>
-        <div style={{ marginTop: 8, color: drag ? '#e7c365' : '#d8d3de', fontSize: 14 }}>
-          拖拽 <b>.xmind / .md</b> 到此处，或点击上传
+      <Panel className={`folder-upload historic-upload ${drag ? 'drag' : ''}`}>
+        <div className="folder-upload-inner"
+          onDragOver={event => { event.preventDefault(); setDrag(true); }}
+          onDragLeave={() => setDrag(false)}
+          onDrop={event => { event.preventDefault(); setDrag(false); if (!busy) upload(Array.from(event.dataTransfer.files || [])); }}>
+          <Glyph icon={Network} />
+          <div className="folder-upload-copy"><h3>上传历史 XMind</h3><p>拖入 .xmind、.md 或 .markdown 文件，或使用文件选择。</p></div>
+          <button className="ui-button ui-button-soft" type="button" disabled={busy || !project} onClick={() => fileInputRef.current?.click()}>选择文件</button>
+          <input ref={fileInputRef} type="file" multiple hidden accept=".xmind,.md,.markdown"
+            onChange={event => { upload(Array.from(event.target.files || [])); event.target.value = ''; }} />
         </div>
-        <div className="muted" style={{ marginTop: 6 }}>
-          .xmind 走 zipfile 原生解析；.md 走标题层级回退（团队约定无圆圈数字）。
-        </div>
-        <input
-          ref={fileInputRef}
-          type="file" multiple accept=".xmind,.md,.markdown"
-          style={{ display: 'none' }}
-          onChange={e => { upload(Array.from(e.target.files || [])); e.target.value = ''; }}
-        />
-      </div>
+      </Panel>
       {msg && <p className="ok">{msg}</p>}
       {err && <p className="err">{err}</p>}
 
       <div style={{ display: 'grid', gridTemplateColumns: '320px 1fr', gap: 12 }}>
-        <div className="card" style={{ padding: 0, overflow: 'hidden', margin: 0 }}>
+        <div className="card ui-legacy-table" role="region" aria-label="文件与历史记录" tabIndex={0} style={{ padding: 0, margin: 0 }}>
           <div className="folder-row head" style={{ gridTemplateColumns: '1fr 70px 60px' }}>
             <div>文件名</div>
             <div>节点</div>
@@ -1101,12 +1029,12 @@ function LegacyXMindTab({ project }) {
                 style={{
                   gridTemplateColumns: '1fr 70px 60px',
                   cursor: 'pointer',
-                  background: isOn ? 'rgba(207,188,255,0.08)' : 'transparent',
+                  background: isOn ? 'rgba(var(--c-primary-rgb),0.08)' : 'transparent',
                 }}
                 onClick={() => selectFile(f.file_id)}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                  <span className="mi" style={{ color: '#e7c365' }}>account_tree</span>
+                  <span className="mi" style={{ color: 'var(--c-warn)' }}>account_tree</span>
                   <span style={{ fontSize: 13 }}>{f.name}</span>
                   {f.analyzed && (
                     <span className="tag ok" style={{ fontSize: 11 }} title={`已分析于 ${f.analyzed_at || '未知'}`}>
@@ -1135,10 +1063,13 @@ function LegacyXMindTab({ project }) {
 
 export default function Folders() {
   const [project] = useProject();
+  const { state: intent } = useLocation();
   const [llm, selectedModel, setSelectedModel, defaultModel] = useScopedLLM('legacy-analysis');
   
   // 从localStorage恢复标签页状态
   const [tab, setTab] = useState(() => {
+    if (['docs', 'cases', 'xmind'].includes(intent?.directoryTab)) return intent.directoryTab;
+    if (['upload-documents', 'register-folder'].includes(intent?.focus)) return 'docs';
     try {
       const saved = localStorage.getItem('folders_tab');
       if (saved && ['docs', 'cases', 'xmind'].includes(saved)) {
@@ -1182,29 +1113,15 @@ export default function Folders() {
   }, [tab]);
 
   return (
-    <div>
-      <div className="page-head">
-        <div>
-          <div className="page-title">目录管理 <span className="badge-pro">PRO</span></div>
-          <div className="page-sub">需求文档 / 历史用例 / 历史 XMind — 双向使用：反哺知识库 + 风格参照。</div>
-        </div>
-        <div className="mode-tabs">
-          <button className={tab === 'docs' ? 'active' : ''} onClick={() => setTab('docs')}>
-            <span className="mi" style={{ fontSize: 14, verticalAlign: -2, marginRight: 4, color: '#cfbcff' }}>folder</span>
-            需求文档
-          </button>
-          <button className={tab === 'cases' ? 'active' : ''} onClick={() => setTab('cases')}>
-            <span className="mi" style={{ fontSize: 14, verticalAlign: -2, marginRight: 4, color: '#7fd9a8' }}>table_chart</span>
-            历史用例
-          </button>
-          <button className={tab === 'xmind' ? 'active' : ''} onClick={() => setTab('xmind')}>
-            <span className="mi" style={{ fontSize: 14, verticalAlign: -2, marginRight: 4, color: '#e7c365' }}>account_tree</span>
-            历史 XMind
-          </button>
-        </div>
-      </div>
+    <div className="folder-page">
+      <PageHeader title="目录管理" subtitle="维护项目的需求文档与历史资料，供知识构建和用例生成使用。" />
+      <SectionNav label="资料类型" value={tab} onChange={setTab} sections={[
+        { id: 'docs', label: '需求文档', icon: Folder },
+        { id: 'cases', label: '历史用例', icon: Table2 },
+        { id: 'xmind', label: '历史 XMind', icon: Network },
+      ]} />
 
-      {tab === 'docs' && <RequirementsTab project={project} />}
+      {tab === 'docs' && <RequirementsTab project={project} focus={intent?.focus} />}
       {tab === 'cases' && (
         <LegacyCaseTab
           project={project}

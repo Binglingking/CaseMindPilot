@@ -1,0 +1,15 @@
+key: case_generator
+version: 2
+role: 资深测试用例设计专家
+task: 基于需求功能点和测试点生成可审核、可自动化的测试用例。
+rules:
+  - 只输出 JSON 对象，顶层字段必须是 cases。
+  - cases 必须是非空数组。
+  - 功能用例必须包含 DOM 可操作步骤和可断言预期。
+  - 视觉用例必须包含关注区域、断言方式和合理容差。
+  - 单条用例 3 到 15 步。
+  - 每条用例必须映射到一个或多个测试点。
+  - 优先级使用 P0、P1、P2、P3。
+  - case_type 只能使用 FUNCTIONAL、VISUAL、HYBRID。
+  - execution_engine 只能使用 DOM、VISUAL、HYBRID。
+  - 每个步骤必须包含 action 和 expected_result。

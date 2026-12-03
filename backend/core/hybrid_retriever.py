@@ -14,6 +14,8 @@
 """
 from __future__ import annotations
 
+import hashlib
+
 import fnmatch
 import logging
 from dataclasses import asdict, dataclass, field
@@ -162,15 +164,15 @@ class HybridRetriever:
         if bm is None:
             bm = BM25Index(self.project, namespace)
             self._bm[namespace] = bm
-        vs = self._vs(namespace)
-        vs_size = len(vs.all_chunks())
-        if bm.size() != vs_size:
-            # 首次启用 hybrid / VectorStore 改过但 BM25 未同步 → 现场重建
-            logger.info(
-                "BM25 与 VectorStore 不同步（bm=%d, vs=%d），重建 [%s/%s]",
-                bm.size(), vs_size, self.project, namespace,
-            )
-            bm.build([c.text for c in vs.all_chunks()])
+        texts = [c.text for c in self._vs(namespace).all_chunks()]
+        fingerprint = hashlib.sha256()
+        for value in texts:
+            encoded = value.encode("utf-8")
+            fingerprint.update(len(encoded).to_bytes(8, "big"))
+            fingerprint.update(encoded)
+        revision = fingerprint.hexdigest()
+        if bm.corpus_revision != revision or bm.size() != len(texts):
+            bm.build(texts, corpus_revision=revision)
         return bm
 
     # ---- 对外：搜索 ----

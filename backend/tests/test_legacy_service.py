@@ -146,7 +146,7 @@ def test_ingest_excel_with_confirmed_mapping_persists_for_fingerprint(tmp_settin
 
 
 def test_ingest_excel_warnings_structured(tmp_settings):
-    """测试步骤和预期结果数量不一致时，不再产生警告。"""
+    """数量不一致的行提供结构化告警。"""
     headers = _full_headers()
     rows = [[
         "登录", "账号", "登录-正常流程", "misaligned",
@@ -157,18 +157,15 @@ def test_ingest_excel_warnings_structured(tmp_settings):
     data = _xlsx_bytes(headers, rows)
 
     res = legacy_service.ingest_excel(PROJECT, "w.xlsx", data)
-    # 步骤和预期结果数量不一致是正常情况，不再产生警告
-    assert not any(w.get("code") == "STEPS_EXPECTED_MISMATCH" for w in res.warnings)
+    assert any(w.get("code") == "STEPS_EXPECTED_MISMATCH" and w.get("row") == 2 for w in res.warnings)
     
-    # 验证用例被正确解析，预期结果对齐到最后一步
     cases = legacy_store.load_cases(PROJECT, res.file_id)
     assert len(cases) == 1
     case = cases[0]
     assert len(case.steps) == 3
-    # 3个步骤，1个预期，预期应该对齐到第3步
-    assert case.steps[0].expected == ""
+    assert case.steps[0].expected == "ok"
     assert case.steps[1].expected == ""
-    assert case.steps[2].expected == "ok"
+    assert case.steps[2].expected == ""
 
 
 # ---------- XMind ingest ----------

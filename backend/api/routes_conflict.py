@@ -35,7 +35,7 @@ class LLMBody(BaseModel):
 class DetectBody(BaseModel):
     llm: LLMBody
     sim_low: float = Field(0.75, ge=0.0, le=1.0)
-    sim_high: float = Field(0.99, ge=0.0, le=1.0)
+    sim_high: float = Field(1.0, ge=0.0, le=1.0)
     modules: Optional[list[str]] = None
 
 
@@ -81,9 +81,9 @@ def detect(project: str, body: DetectBody):
 
 
 @router.get("/{project}")
-def list_conflicts(project: str):
+def list_conflicts(project: str, include_stale: bool = False):
     _guard()
-    return {"project": project, "conflicts": conflict_service.list_all(project)}
+    return {"project": project, "conflicts": conflict_service.list_all(project, include_stale=include_stale)}
 
 
 @router.post("/{project}/{conflict_id}/resolve")

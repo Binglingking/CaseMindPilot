@@ -20,7 +20,7 @@ const RESOLUTION_LABEL = {
   false_positive: '误报',
 };
 
-const SEV_COLOR = { high: '#ffb4ab', medium: '#e7c365', low: '#7fd9a8' };
+const SEV_COLOR = { high: 'var(--c-bad-soft)', medium: 'var(--c-warn)', low: 'var(--c-ok)' };
 
 function fmtTime(iso) {
   if (!iso) return '';
@@ -145,9 +145,9 @@ export default function Conflicts() {
         <>
           <div style={{ display: 'flex', gap: 12, marginBottom: 12, alignItems: 'center' }}>
             <div className="muted" style={{ fontSize: 12 }}>
-              共 <b style={{ color: '#e6e0e9' }}>{counts.total}</b> 条 ·
-              未处置 <b style={{ color: '#ffb4ab' }}>{counts.unresolved}</b> ·
-              已处置 <b style={{ color: '#7fd9a8' }}>{counts.resolved}</b>
+              共 <b style={{ color: 'var(--c-text)' }}>{counts.total}</b> 条 ·
+              未处置 <b style={{ color: 'var(--c-bad-soft)' }}>{counts.unresolved}</b> ·
+              已处置 <b style={{ color: 'var(--c-ok)' }}>{counts.resolved}</b>
             </div>
             <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
               {[['all', '全部'], ['unresolved', '未处置'], ['resolved', '已处置']].map(([k, label]) => (
@@ -173,7 +173,7 @@ export default function Conflicts() {
             {filtered.map(c => (
               <div key={c.conflict_id} className="card" style={{ margin: 0 }}>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <span className="mono" style={{ fontSize: 11, color: '#948e9c' }}>{c.conflict_id}</span>
+                  <span className="mono" style={{ fontSize: 11, color: 'var(--c-text-4)' }}>{c.conflict_id}</span>
                   <span className="tag info" style={{ fontSize: 10 }}>{TYPE_LABEL[c.type] || c.type}</span>
                   <span className="tag" style={{ fontSize: 10, color: SEV_COLOR[c.severity] }}>
                     {c.severity}
@@ -182,8 +182,8 @@ export default function Conflicts() {
                   <span className="tag" style={{
                     fontSize: 10,
                     background: c.resolution === 'unresolved'
-                      ? 'rgba(255,180,171,0.18)'
-                      : 'rgba(127,217,168,0.18)',
+                      ? 'rgba(var(--c-bad-soft-rgb),0.18)'
+                      : 'rgba(var(--c-ok-rgb),0.18)',
                   }}>
                     {RESOLUTION_LABEL[c.resolution] || c.resolution}
                   </span>
@@ -199,13 +199,13 @@ export default function Conflicts() {
                   </div>
                 )}
 
-                <div style={{ marginTop: 10, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <div className="ui-grid conflict-evidence">
                   {(c.kp_ids || []).map((kpid, i) => (
                     <div key={kpid} style={{
                       padding: '8px 10px', borderRadius: 6,
-                      border: '1px solid #2b292f', background: '#1a191d',
+                      border: '1px solid var(--c-border)', background: '#1a191d',
                     }}>
-                      <div className="mono" style={{ fontSize: 11, color: '#948e9c' }}>{kpid}</div>
+                      <div className="mono" style={{ fontSize: 11, color: 'var(--c-text-4)' }}>{kpid}</div>
                       <div style={{ marginTop: 4, fontSize: 13, lineHeight: 1.5 }}>
                         {c.kp_contents?.[i] || '—'}
                       </div>
@@ -249,7 +249,7 @@ export default function Conflicts() {
                   )}
                   <button className="ghost" disabled={busy}
                           onClick={() => del(c)}
-                          style={{ marginLeft: 'auto', color: '#ffb4ab' }}>
+                          style={{ marginLeft: 'auto', color: 'var(--c-bad-soft)' }}>
                     <span className="mi" style={{ fontSize: 14, verticalAlign: -2, marginRight: 4 }}>delete</span>
                     删除
                   </button>

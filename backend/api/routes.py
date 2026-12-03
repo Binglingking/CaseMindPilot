@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
 import mimetypes
+import re
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import quote
 from typing import Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
@@ -14,8 +17,9 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from backend.api import (
-    routes_batch, routes_case_gen, routes_conflict, routes_coverage,
-    routes_feedback, routes_feishu, routes_knowledge, routes_legacy, routes_settings,
+    routes_batch, routes_case_gen, routes_case_review, routes_conflict,
+    routes_coverage, routes_feedback, routes_feishu, routes_knowledge,
+    routes_legacy, routes_settings,
 )
 from backend.config import settings
 from backend.core.llm import LLMConfig
@@ -23,8 +27,8 @@ from backend.core.project import project_manager
 from backend.core.timeutil import utc_iso_z
 from backend.core.vector_store import VectorStore
 from backend.services import (
-    build_log_service, folder_service, memory_service, memory_version_service,
-    output_service, query_service,
+    build_log_service, excel_service, folder_service, memory_service,
+    memory_version_service, output_service, query_service,
 )
 
 
@@ -48,6 +52,8 @@ router.include_router(routes_legacy.router, prefix="/legacy")
 router.include_router(routes_feishu.router, prefix="/feishu")
 # 批量生成（拆分+逐单元生成）挂到 /api/batch/* 下
 router.include_router(routes_batch.router, prefix="/batch")
+# 用例评审（bug单#12：两段式用例评审）挂到 /api/case-review/* 下
+router.include_router(routes_case_review.router, prefix="/case-review")
 
 
 # ---------- schemas ----------
@@ -56,6 +62,8 @@ class ProjectCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=64)
     owner: Optional[str] = None
     password: Optional[str] = None
+    # 测试环境 Base URL（ATP 一键执行的前置条件）；可空——存量项目在项目管理页补配
+    base_url: Optional[str] = None
 
 
 class FolderBody(BaseModel):
@@ -107,13 +115,107 @@ class QueryBody(BaseModel):
     history: Optional[list[ChatMessage]] = None
     mentions: Optional[list[dict]] = None  # [{type: "legacy_case"|"legacy_xmind"|"doc"|"output", ...}]
     images: Optional[list[str]] = None  # 上传的图片 URL 列表
+    task_id: Optional[str] = None  # bug单#22：前端指定的任务中心 id，浮窗按此 id 对齐本地/服务端任务
+
+
+# ---------- 任务中心埋点（bug单#22） ----------
+
+_MODE_LABELS = {"qa": "AI 问答", "chat": "AI 对话", "testcase": "生成测试用例",
+                "xmind": "生成 XMind", "req_analysis": "需求分析"}
+
+
+def _register_task(task_id: Optional[str], project: str, kind: str, label: str,
+                   question: str = "") -> str:
+    """埋点辅助：登记任务；id 缺省时服务端生成。失败不阻断业务。"""
+    try:
+        import uuid
+        from backend.services import task_registry
+        tid = task_id or f"srv_{kind}_{uuid.uuid4().hex[:8]}"
+        task_registry.register(tid, project, kind, label, question=question)
+        return tid
+    except Exception:  # noqa: BLE001 — 埋点失败不影响主流程
+        return ""
+
+
+def _finish_task(task_id: str, status: str = "done", message: str = "") -> None:
+    """埋点辅助：结束任务；id 为空或已结束时静默。"""
+    if not task_id:
+        return
+    try:
+        from backend.services import task_registry
+        task_registry.finish(task_id, status=status, message=message)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ---------- projects ----------
 
+def _run_async(coro):
+    """在同步路由（线程池执行）里跑一段 async DB 操作。"""
+    return asyncio.run(coro)
+
+
+def _upsert_atp_base_url(name: str, base_url: str) -> None:
+    """项目创建时把 Base URL 写入 AITestPilot 项目环境表（upsert，按项目名）。
+
+    最佳努力：任何失败只静默跳过，绝不影响 CaseMind 项目创建本身（红线）。
+    """
+    url = str(base_url or "").strip()
+    if not url:
+        return
+    try:
+        from backend.db.engine import async_session_factory
+        from backend.db.repository import Repository
+
+        async def _upsert():
+            async with async_session_factory() as session:
+                repo = Repository("projects", session)
+                row = await repo.find_by(project_name=name)
+                if row:
+                    await repo.update(row.id, {"base_url": url[:512]})
+                else:
+                    await repo.create({
+                        "id": str(uuid.uuid4()),
+                        "name": name, "project_name": name,
+                        "description": "", "created_at": utc_iso_z(),
+                        "base_url": url[:512],
+                    })
+
+        _run_async(_upsert())
+    except Exception:  # noqa: BLE001 - 环境初始化失败不影响项目创建
+        pass
+
+
+def _attach_atp_env(projects: list[dict]) -> list[dict]:
+    """项目列表附带测试环境信息（base_url / env_configured），供项目管理页展示。"""
+    async def _query():
+        from sqlalchemy import select
+
+        from backend.db.engine import async_session_factory
+        from backend.db.models_atp import ATPProject
+
+        async with async_session_factory() as session:
+            rows = (await session.execute(select(ATPProject))).scalars().all()
+        return {r.project_name: (r.base_url or "") for r in rows}
+
+    env_map = _run_async(_query())
+    for p in projects:
+        if isinstance(p, dict) and p.get("name") in env_map:
+            base_url = env_map[p["name"]]
+            p["base_url"] = base_url
+            p["env_configured"] = bool(base_url.strip())
+    return projects
+
+
 @router.get("/projects")
 def list_projects():
-    return {"projects": project_manager.list_projects()}
+    projects = project_manager.list_projects()
+    try:
+        # 附带 ATP 测试环境配置状态；查询失败退回纯项目列表
+        projects = _attach_atp_env(projects)
+    except Exception:  # noqa: BLE001 - 只读增强失败不影响列表
+        pass
+    return {"projects": projects}
 
 
 @router.post("/projects")
@@ -122,6 +224,7 @@ def create_project(body: ProjectCreate):
         meta = project_manager.create(body.name)
         if body.owner and body.password:
             meta = project_manager.set_password(body.name, body.owner, body.password)
+        _upsert_atp_base_url(body.name, body.base_url)
         return meta
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -165,6 +268,14 @@ def delete_project(body: ProjectDeleteBody):
         raise HTTPException(400, str(e))
 
 
+@router.get("/projects/{name}/atp-data")
+def project_atp_data(name: str):
+    """M1-1：删除前查询该项目在 ATP 侧的数据量（二次确认弹窗高亮提示用）。只读。"""
+    from backend.core.project import count_atp_project_data
+
+    return {"project": name, "counts": count_atp_project_data(name)}
+
+
 @router.post("/projects/{name}/unlock")
 def unlock_project(name: str, body: UnlockBody):
     """验证项目密码，成功则返回 ok。"""
@@ -174,11 +285,25 @@ def unlock_project(name: str, body: UnlockBody):
     return {"ok": True, "project": name, "owner": meta.get("owner", "")}
 
 
+def _invalidate_project_key_cache(project_name: str) -> None:
+    """密码变更后主动失效 project_access_guard 里的 Redis 缓存。
+
+    只删该项目所有 key hash 对应的记录（`proj_key:{name}:*`），
+    不影响其他项目的密码校验缓存。
+    """
+    try:
+        from backend.services.cache_service import invalidate
+        invalidate(f"proj_key:{project_name}:*")
+    except Exception:
+        pass
+
+
 @router.post("/projects/{name}/set-password")
 def set_project_password(name: str, body: SetPasswordBody):
     """为项目首次设置密码（或修改密码）。"""
     try:
         meta = project_manager.set_password(name, body.owner, body.password)
+        _invalidate_project_key_cache(name)
         return {"ok": True, **meta}
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -189,6 +314,7 @@ def change_project_password(name: str, body: ChangePasswordBody):
     """修改项目密码（需验证原密码）。"""
     try:
         meta = project_manager.change_password(name, body.old_password, body.new_password)
+        _invalidate_project_key_cache(name)
         return {"ok": True, **meta}
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -375,17 +501,22 @@ class MemoryAugmentBody(BaseModel):
     info: str
     note: Optional[str] = ""
     llm: LLMSettings
+    task_id: Optional[str] = None  # bug单#22
 
 
 @router.post("/memory/augment")
 def augment_memory(body: MemoryAugmentBody):
     cfg = LLMConfig(body.llm.base_url, body.llm.api_key, body.llm.model)
+    tid = _register_task(body.task_id, body.project, "augment", "AI 引用补充", question=body.info)
     try:
         return memory_service.augment(body.project, body.info, cfg, body.note or "")
     except ValueError as e:
+        _finish_task(tid, "failed", str(e))
         raise HTTPException(400, str(e))
     except RuntimeError as e:
+        _finish_task(tid, "failed", str(e))
         raise HTTPException(500, str(e))
+    _finish_task(tid)
 
 
 # ---------- query ----------
@@ -397,6 +528,8 @@ def query(body: QueryBody):
         raise HTTPException(400, "mode must be qa | chat | testcase | xmind | req_analysis")
     cfg = LLMConfig(body.llm.base_url, body.llm.api_key, body.llm.model)
     history = [m.model_dump() for m in (body.history or [])]
+    tid = _register_task(body.task_id, body.project, mode, _MODE_LABELS.get(mode, mode),
+                         question=body.question)
     try:
         return query_service.query(
             body.project, body.question, mode, cfg, body.top_k, history,
@@ -404,9 +537,12 @@ def query(body: QueryBody):
             images=body.images or [],
         )
     except ValueError as e:
+        _finish_task(tid, "failed", str(e))
         raise HTTPException(400, str(e))
     except RuntimeError as e:
+        _finish_task(tid, "failed", str(e))
         raise HTTPException(500, str(e))
+    _finish_task(tid)
 
 
 # ---------- query stream ----------
@@ -422,6 +558,10 @@ async def query_stream(body: QueryBody):
 
     from backend.services.query_service import query_stream as qs
 
+    # bug单#22：任务中心埋点（SSE 断开 → 标记中断）
+    tid = _register_task(body.task_id, body.project, mode, _MODE_LABELS.get(mode, mode),
+                         question=body.question)
+
     def _sse_encode(event: str, data: str) -> str:
         """将事件编码为 SSE 格式，支持 data 中包含换行。"""
         lines = [f"event: {event}"]
@@ -436,8 +576,19 @@ async def query_stream(body: QueryBody):
                 mentions=body.mentions or [],
                 images=body.images or [],
             ):
+                if evt == "error":
+                    _finish_task(tid, "failed", text)
                 yield _sse_encode(evt, text)
+            else:
+                _finish_task(tid)
+        except GeneratorExit:
+            _finish_task(tid, "interrupted", "页面关闭或连接断开，生成已停止")
+            raise
+        except asyncio.CancelledError:
+            _finish_task(tid, "interrupted", "页面关闭或连接断开，生成已停止")
+            raise
         except Exception as e:
+            _finish_task(tid, "failed", str(e))
             yield _sse_encode("error", str(e))
 
     return StreamingResponse(
@@ -466,6 +617,18 @@ class OutputDeleteBody(BaseModel):
     filename: str
 
 
+class OutputSaveBody(BaseModel):
+    """在线编辑另存为新文件（bug单#16）。"""
+    project: str
+    kind: str
+    source_name: str
+    new_name: str
+    cases: list | None = None       # testcase：用例列表
+    document: dict | None = None    # testcase：原 JSON 顶层（保留 unit_id/unit_name 等）
+    markdown: str | None = None     # xmind：思维导图 markdown 原文
+    title: str | None = None        # testcase .md：文档标题（默认取新文件名主干）
+
+
 @router.get("/outputs")
 def list_outputs(project: str, kind: str | None = None):
     try:
@@ -485,16 +648,56 @@ def get_output_content(project: str, kind: str, filename: str):
 
 @router.get("/outputs/download")
 def download_output(project: str, kind: str, filename: str):
+    """下载生成物。P4：DB 优先（K8s 无本地文件系统）。"""
+    from starlette.responses import Response
     try:
-        target = output_service.output_path(project, kind, filename)
+        raw = output_service.get_output_bytes(project, kind, filename)
     except ValueError as e:
         raise HTTPException(404, str(e))
-    content_type, _ = mimetypes.guess_type(str(target))
-    return FileResponse(
-        target,
+    content_type, _ = mimetypes.guess_type(filename)
+    return Response(
+        content=raw,
         media_type=content_type or "application/octet-stream",
-        filename=target.name,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@router.get("/outputs/download-xmind")
+def download_xmind_output(project: str, filename: str):
+    """Markdown 思维导图转 .xmind 直接下载（bug单#15）。"""
+    from starlette.responses import Response
+    try:
+        raw = output_service.get_output_bytes(project, "xmind", filename)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    from backend.services.xmind_pack_service import markdown_to_xmind_bytes
+
+    text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+    try:
+        xbytes = markdown_to_xmind_bytes(text)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    out_name = re.sub(r"\.(md|markdown|txt)$", "", filename) + ".xmind"
+    return Response(
+        content=xbytes,
+        media_type="application/vnd.xmind",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(out_name)}",
+        },
+    )
+
+
+@router.post("/outputs/save")
+def save_output_as_new(body: OutputSaveBody):
+    """在线编辑结果另存为新文件（不改动原文件）。"""
+    try:
+        return output_service.save_as_new(
+            body.project, body.kind, body.source_name, body.new_name,
+            cases=body.cases, document=body.document,
+            markdown=body.markdown, title=body.title,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @router.put("/outputs/rename")
@@ -592,9 +795,6 @@ class ExcelExportBody(BaseModel):
 
 @router.post("/outputs/export-excel")
 def export_excel(body: ExcelExportBody):
-    from backend.services import excel_service
-    import traceback
-
     if body.kind != "testcase":
         raise HTTPException(400, "Excel export only supported for testcase")
     try:
@@ -609,10 +809,14 @@ def export_excel(body: ExcelExportBody):
         raise HTTPException(500, error_detail)
 
     out_name = Path(body.filename).stem + ".xlsx"
+    # RFC 5987: 支持非 ASCII 文件名
+    ascii_name = out_name.encode("ascii", "replace").decode("ascii")
+    encoded_name = quote(out_name)
+    disposition = f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded_name}'
     return FastAPIResponse(
         content=data,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{out_name}"'},
+        headers={"Content-Disposition": disposition},
     )
 
 
@@ -683,6 +887,7 @@ class ChatsSaveBody(BaseModel):
 
 
 def _chats_path(project: str) -> Path:
+    """旧 JSON 路径——保留用于兼容性，运行时不再使用。"""
     d = project_manager.mem_dir(project) / "chats"
     d.mkdir(parents=True, exist_ok=True)
     return d / "chats.json"
@@ -690,11 +895,26 @@ def _chats_path(project: str) -> Path:
 
 @router.get("/chats/{project}")
 def get_chats(project: str):
-    """加载项目的所有对话记录。"""
+    """加载项目的所有对话记录（DB 优先，fallback 到旧 JSON）。"""
     try:
-        p = _chats_path(project)
-        if not p.exists():
-            return {"project": project, "chats": [], "active_id": ""}
+        from backend.db.models import Chat
+        from backend.db.session import session_scope
+        with session_scope() as session:
+            row = session.get(Chat, project)
+            if row is not None:
+                payload = row.payload or {}
+                return {
+                    "project": project,
+                    "chats": payload.get("chats", []),
+                    "active_id": payload.get("active_id", ""),
+                }
+    except Exception:
+        pass
+    # fallback: 旧 JSON
+    p = _chats_path(project)
+    if not p.exists():
+        return {"project": project, "chats": [], "active_id": ""}
+    try:
         data = json.loads(p.read_text(encoding="utf-8"))
         return {
             "project": project,
@@ -707,15 +927,29 @@ def get_chats(project: str):
 
 @router.put("/chats/{project}")
 def save_chats(project: str, body: ChatsSaveBody):
-    """保存项目的所有对话记录。"""
+    """保存项目的所有对话记录到 DB。"""
     try:
-        p = _chats_path(project)
-        data = {
-            "chats": body.chats,
-            "active_id": body.active_id,
-            "saved_at": utc_iso_z(),
-        }
-        p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        from backend.db.models import Chat, Project
+        from backend.db.session import session_scope
+        from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+        with session_scope() as session:
+            # ensure project exists
+            if session.get(Project, project) is None:
+                session.add(Project(project=project))
+                session.flush()
+            session.execute(
+                sqlite_insert(Chat).values(
+                    project=project,
+                    payload={"chats": body.chats, "active_id": body.active_id},
+                    updated_at=utc_iso_z(),
+                ).on_conflict_do_update(
+                    index_elements=["project"],
+                    set_={
+                        "payload": {"chats": body.chats, "active_id": body.active_id},
+                        "updated_at": utc_iso_z(),
+                    },
+                )
+            )
         return {"ok": True, "project": project, "count": len(body.chats)}
     except ValueError as e:
         raise HTTPException(400, str(e))

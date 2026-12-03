@@ -1,11 +1,13 @@
-"""Per-project file index — drives incremental diff."""
+"""Per-project file index — drives incremental diff (SQLite)."""
 from __future__ import annotations
 
-import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from backend.core.project import project_manager
+from sqlalchemy import delete, select
+
+from backend.db.models import FileIndexEntry, Project
+from backend.db.session import session_scope
 
 
 @dataclass
@@ -36,21 +38,53 @@ class FileIndex:
         return out
 
 
+def _ensure_project(session, project: str) -> None:
+    if session.get(Project, project) is None:
+        session.add(Project(project=project))
+        session.flush()
+
+
 def index_path(project: str) -> Path:
+    """旧 JSON 路径——保留用于兼容性诊断，运行时不再使用。"""
+    from backend.core.project import project_manager
     return project_manager.mem_dir(project) / "file_index.json"
 
 
 def load_index(project: str) -> FileIndex:
-    p = index_path(project)
-    if not p.exists():
-        return FileIndex()
-    try:
-        return FileIndex.from_json(json.loads(p.read_text(encoding="utf-8")))
-    except Exception:
-        return FileIndex()
+    with session_scope() as session:
+        rows = session.scalars(
+            select(FileIndexEntry).where(FileIndexEntry.project == project)
+        ).all()
+    idx = FileIndex()
+    for row in rows:
+        try:
+            idx.files[row.path] = IndexEntry(
+                path=row.path,
+                size=row.size,
+                mtime=row.mtime,
+                hash=row.hash,
+                ingested_at=row.ingested_at or "",
+                summary_path=row.summary_path or "",
+            )
+        except Exception:
+            continue
+    return idx
 
 
-def save_index(project: str, idx: FileIndex):
-    p = index_path(project)
-    p.write_text(json.dumps(idx.to_json(), ensure_ascii=False, indent=2),
-                 encoding="utf-8")
+def save_index(project: str, idx: FileIndex) -> None:
+    with session_scope() as session:
+        replace_index(session, project, idx)
+
+
+def replace_index(session, project: str, idx: FileIndex) -> None:
+    _ensure_project(session, project)
+    session.execute(delete(FileIndexEntry).where(FileIndexEntry.project == project))
+    session.add_all(FileIndexEntry(
+        project=project,
+        path=path,
+        size=entry.size,
+        mtime=entry.mtime,
+        hash=entry.hash,
+        ingested_at=entry.ingested_at,
+        summary_path=entry.summary_path,
+    ) for path, entry in idx.files.items())

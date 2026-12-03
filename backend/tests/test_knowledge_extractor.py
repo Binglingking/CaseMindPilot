@@ -156,20 +156,15 @@ def test_incremental_replaces_same_chunk_kp(tmp_settings, monkeypatch):
 
     monkeypatch.setattr(llm_module, "chat",
                         lambda messages, cfg, **kw: _valid_llm_output())
-    # 现在同样是 index=0 但文本变了 → chunk_id 不同 → 旧 KP 在 live_sources 里 → 应被保留？
-    # 其实：design 说 affected_chunk_ids = 本次重抽的 chunk_id。
-    # 旧 chunk_id 不在本次 affected_chunk_ids 里（因为文本变了），所以不会被替换。
-    # 它会被标 orphan=False（因为 f.md 还活着）。
     result = KnowledgeExtractor(PROJECT).extract_incremental(
         changed_sources=[("f.md", "v1", [Chunk(text="new text", source="f.md", index=0)])],
         llm_cfg=_cfg(),
         live_sources={"f.md"},
     )
     all_kps = kp_store.load_all(PROJECT)
-    # 新增 2 条 + 旧 1 条保留（chunk_id 不同）
     assert result["added"] == 2
-    assert len(all_kps) == 3
-    assert any(k.kp_id == "KP_登录_br_0001" for k in all_kps)
+    assert len(all_kps) == 2
+    assert {kp.doc_version for kp in all_kps} == {"v1"}
 
 
 def test_incremental_orphans_deleted_source(tmp_settings, monkeypatch):
@@ -203,11 +198,14 @@ def test_rebuild_all_preserves_edited_and_marks_orphan(tmp_settings, monkeypatch
     )
     kp_store.save_all(PROJECT, [edited])
 
+    raw = json.loads(_valid_llm_output())
+    raw["items"][0]["evidence"] = "密码 8~20 位"
+    raw["items"][1]["evidence"] = "连续输错 5 次锁定 30 分钟"
     monkeypatch.setattr(llm_module, "chat",
-                        lambda messages, cfg, **kw: _valid_llm_output())
+                        lambda messages, cfg, **kw: json.dumps(raw))
     result = KnowledgeExtractor(PROJECT).rebuild_all(
         all_sources=[("login.md", "v1",
-                      [Chunk(text="密码 8~20 位", source="login.md", index=0)])],
+                      [Chunk(text="密码 8~20 位。连续输错 5 次锁定 30 分钟", source="login.md", index=0)])],
         llm_cfg=_cfg(),
         keep_edited=True,
     )

@@ -5,8 +5,8 @@ from __future__ import annotations
 
 from typing import Optional
 
-from backend.agents.conflict_detector import ConflictDetector, DetectStats
-from backend.core import conflict_store
+from backend.agents.conflict_detector import ConflictDetector, matches_current
+from backend.core import conflict_store, kp_store
 from backend.core.llm import LLMConfig
 from backend.core.timeutil import utc_iso_z
 from backend.schemas.conflict import ConflictPair, Resolution
@@ -21,7 +21,7 @@ def run_detection(
     cfg: LLMConfig,
     *,
     sim_low: float = 0.75,
-    sim_high: float = 0.99,
+    sim_high: float = 1.0,
     modules: Optional[list[str]] = None,
 ) -> dict:
     """运行一次检测，返回 `{new_conflicts, stats}`。"""
@@ -36,14 +36,21 @@ def run_detection(
             "eligible_kps": stats.eligible_kps,
             "candidate_pairs": stats.candidate_pairs,
             "judged_pairs": stats.judged_pairs,
+            "unjudged_pairs": stats.unjudged_pairs,
             "new_conflicts": stats.new_conflicts,
             "skipped_existing": stats.skipped_existing,
         },
     }
 
 
-def list_all(project: str) -> list[dict]:
-    return [c.model_dump() for c in conflict_store.load_all(project)]
+def list_all(project: str, *, include_stale: bool = False) -> list[dict]:
+    points = {point.kp_id: point for point in kp_store.load_all(project)}
+    output = []
+    for record in conflict_store.load_all(project):
+        stale = not matches_current(record, points)
+        if include_stale or not stale:
+            output.append({**record.model_dump(), "stale": stale})
+    return output
 
 
 def resolve(

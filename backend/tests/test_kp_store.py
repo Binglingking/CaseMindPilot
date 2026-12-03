@@ -74,16 +74,15 @@ def test_load_returns_empty_when_file_absent(tmp_settings):
     assert kp_store.load_all(PROJECT) == []
 
 
-def test_load_survives_one_corrupt_record(tmp_settings):
-    """一条坏数据不该吃掉整个文件。"""
+def test_load_ignores_legacy_json_after_database_cutover(tmp_settings):
+    """运行时不再读取旧 JSON，避免形成长期双写/双读。"""
     good = _make_kp("KP_登录_br_0001").model_dump()
     bad = {"kp_id": "KP_x", "type": "not_valid"}  # type 枚举错误
     from backend.core.project import project_manager
     path = project_manager.mem_dir(PROJECT) / kp_store.KP_FILE
     path.write_text(json.dumps([good, bad], ensure_ascii=False), encoding="utf-8")
     loaded = kp_store.load_all(PROJECT)
-    assert len(loaded) == 1
-    assert loaded[0].kp_id == "KP_登录_br_0001"
+    assert loaded == []
 
 
 def test_upsert_one_replaces_by_kp_id(tmp_settings):
@@ -101,6 +100,14 @@ def test_delete_one(tmp_settings):
     assert kp_store.delete_one(PROJECT, "KP_登录_br_0001") is True
     assert kp_store.delete_one(PROJECT, "KP_nope") is False
     assert kp_store.load_all(PROJECT) == []
+
+
+def test_same_kp_id_is_isolated_by_project(tmp_settings):
+    kp = _make_kp("KP_权限_br_0001")
+    kp_store.save_all("项目A", [kp])
+    kp_store.save_all("项目B", [kp.model_copy(update={"content": "other"})])
+    assert kp_store.find_by_id("项目A", kp.kp_id).content == "demo"
+    assert kp_store.find_by_id("项目B", kp.kp_id).content == "other"
 
 
 # ---- merge 规则 -----------------------------------------------------------

@@ -59,15 +59,14 @@ def test_save_is_atomic(tmp_settings):
     assert not list(d.glob("feedback.json.tmp"))
 
 
-def test_load_skips_broken_records(tmp_settings):
+def test_load_ignores_legacy_json_after_database_cutover(tmp_settings):
     p = feedback_store._path(PROJECT)
     p.parent.mkdir(parents=True, exist_ok=True)
     good = _fb("fb_demo_000001").model_dump()
     bad = {"feedback_id": "broken"}
     p.write_text(json.dumps([good, bad], ensure_ascii=False), encoding="utf-8")
     loaded = feedback_store.load_all(PROJECT)
-    assert len(loaded) == 1
-    assert loaded[0].feedback_id == "fb_demo_000001"
+    assert loaded == []
 
 
 # ---- append / delete -------------------------------------------------------

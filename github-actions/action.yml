@@ -1,0 +1,233 @@
+name: 'AITestPilot Smart Test'
+description: 'Run AI-powered smart tests with risk-driven execution on every PR and push'
+author: 'CaseMindPilot Team'
+
+branding:
+  icon: 'check-circle'
+  color: 'purple'
+
+inputs:
+  api_url:
+    description: 'AITestPilot API base URL (e.g., https://your-instance.com)'
+    required: true
+  api_key:
+    description: 'AITestPilot API Key for authentication'
+    required: true
+  project_id:
+    description: 'AITestPilot project ID to run tests against'
+    required: true
+  mode:
+    description: 'Execution mode: smoke, full, auto, or risk-based'
+    required: false
+    default: 'auto'
+  min_coverage:
+    description: 'Minimum coverage threshold (0-100). PR fails if coverage drops below this.'
+    required: false
+    default: '80'
+  fail_on_bug:
+    description: 'Fail the CI check if new bugs are found'
+    required: false
+    default: 'true'
+  changed_files:
+    description: 'Comma-separated list of changed files (for impact analysis)'
+    required: false
+    default: ''
+  timeout_minutes:
+    description: 'Maximum time to wait for test execution (minutes)'
+    required: false
+    default: '30'
+  poll_interval_seconds:
+    description: 'Polling interval for status checks (seconds)'
+    required: false
+    default: '15'
+
+outputs:
+  run_id:
+    description: 'The AITestPilot run ID'
+  status:
+    description: 'Final test status (PASSED/FAILED/CANCELED)'
+  pass_rate:
+    description: 'Test pass rate percentage'
+  bugs_found:
+    description: 'Number of bugs found'
+  report_url:
+    description: 'URL to the full test report'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Trigger AITestPilot test execution
+      id: trigger
+      shell: bash
+      env:
+        API_URL: ${{ inputs.api_url }}
+        API_KEY: ${{ inputs.api_key }}
+        PROJECT_ID: ${{ inputs.project_id }}
+      run: |
+        # Build the JSON payload
+        PAYLOAD=$(cat <<EOF
+        {
+          "project_id": "$PROJECT_ID",
+          "changed_files": "${{ inputs.changed_files }}",
+          "mode": "${{ inputs.mode }}",
+          "git_commit_sha": "${{ github.sha }}",
+          "git_branch": "${{ github.ref_name }}",
+          "ci_context": {
+            "pr_number": "${{ github.event.pull_request.number }}",
+            "repo": "${{ github.repository }}",
+            "event": "${{ github.event_name }}",
+            "actor": "${{ github.actor }}",
+            "run_id": "${{ github.run_id }}",
+            "run_attempt": "${{ github.run_attempt }}"
+          }
+        }
+        EOF
+        )
+
+        # Convert changed_files from comma-separated to JSON array
+        if [ -n "${{ inputs.changed_files }}" ]; then
+          # Use jq to properly build the JSON with array
+          PAYLOAD=$(echo "$PAYLOAD" | jq --arg files "${{ inputs.changed_files }}" \
+            '.changed_files = ($files | split(",") | map(select(length > 0)))')
+        else
+          PAYLOAD=$(echo "$PAYLOAD" | jq '.changed_files = []')
+        fi
+
+        echo "Triggering AITestPilot test execution..."
+        RESPONSE=$(curl -s -w "\n%{http_code}" \
+          -X POST "$API_URL/api/atp/ci/trigger" \
+          -H "Content-Type: application/json" \
+          -H "X-API-Key: $API_KEY" \
+          -d "$PAYLOAD")
+
+        HTTP_CODE=$(echo "$RESPONSE" | tail -1)
+        BODY=$(echo "$RESPONSE" | sed '$d')
+
+        echo "HTTP Status: $HTTP_CODE"
+        echo "Response: $BODY"
+
+        if [ "$HTTP_CODE" != "200" ]; then
+          echo "::error::Failed to trigger AITestPilot: $BODY"
+          exit 1
+        fi
+
+        RUN_ID=$(echo "$BODY" | jq -r '.run_id')
+        CASE_COUNT=$(echo "$BODY" | jq -r '.case_count')
+        MODE=$(echo "$BODY" | jq -r '.mode')
+
+        if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
+          echo "No run_id returned, tests may have been skipped"
+          SKIP_MSG=$(echo "$BODY" | jq -r '.message // "No test execution needed"')
+          echo "message=$SKIP_MSG" >> $GITHUB_OUTPUT
+          echo "skipped=true" >> $GITHUB_OUTPUT
+          echo "status=skipped" >> $GITHUB_OUTPUT
+          exit 0
+        fi
+
+        echo "run_id=$RUN_ID" >> $GITHUB_OUTPUT
+        echo "case_count=$CASE_COUNT" >> $GITHUB_OUTPUT
+        echo "mode=$MODE" >> $GITHUB_OUTPUT
+        echo "skipped=false" >> $GITHUB_OUTPUT
+
+        echo "::notice::AITestPilot run started: $RUN_ID ($CASE_COUNT cases, mode=$MODE)"
+
+    - name: Wait for test results
+      if: steps.trigger.outputs.skipped != 'true'
+      shell: bash
+      env:
+        API_URL: ${{ inputs.api_url }}
+        API_KEY: ${{ inputs.api_key }}
+      run: |
+        RUN_ID="${{ steps.trigger.outputs.run_id }}"
+        POLL_INTERVAL=${{ inputs.poll_interval_seconds }}
+        TIMEOUT_MINUTES=${{ inputs.timeout_minutes }}
+        MAX_ATTEMPTS=$((TIMEOUT_MINUTES * 60 / POLL_INTERVAL))
+
+        echo "Polling AITestPilot run $RUN_ID every ${POLL_INTERVAL}s (timeout: ${TIMEOUT_MINUTES}min)..."
+
+        ATTEMPT=0
+        while [ $ATTEMPT -lt $MAX_ATTEMPTS ]; do
+          RESPONSE=$(curl -s "$API_URL/api/atp/ci/status/$RUN_ID" \
+            -H "X-API-Key: $API_KEY")
+
+          STATUS=$(echo "$RESPONSE" | jq -r '.status')
+          READY=$(echo "$RESPONSE" | jq -r '.ready')
+          PROGRESS=$(echo "$RESPONSE" | jq -r '.progress.percent // 0')
+          PASSED=$(echo "$RESPONSE" | jq -r '.summary.passed // 0')
+          FAILED=$(echo "$RESPONSE" | jq -r '.summary.failed // 0')
+
+          echo "[$ATTEMPT/$MAX_ATTEMPTS] Status: $STATUS | Progress: ${PROGRESS}% | Passed: $PASSED | Failed: $FAILED"
+
+          if [ "$READY" = "true" ]; then
+            echo "Test execution completed with status: $STATUS"
+            CONCLUSION=$(echo "$RESPONSE" | jq -r '.conclusion')
+            BUGS_FOUND=$(echo "$RESPONSE" | jq -r '.bugs_found // 0')
+            PASS_RATE=$(echo "$RESPONSE" | jq -r '.summary.pass_rate // 0')
+
+            echo "status=$STATUS" >> $GITHUB_OUTPUT
+            echo "conclusion=$CONCLUSION" >> $GITHUB_OUTPUT
+            echo "bugs_found=$BUGS_FOUND" >> $GITHUB_OUTPUT
+            echo "pass_rate=$PASS_RATE" >> $GITHUB_OUTPUT
+
+            echo "::notice::AITestPilot completed: $STATUS (pass rate: ${PASS_RATE}%, bugs: $BUGS_FOUND)"
+
+            if [ "$CONCLUSION" = "failure" ]; then
+              echo "::error::AITestPilot found test failures"
+              exit 1
+            fi
+            exit 0
+          fi
+
+          ATTEMPT=$((ATTEMPT + 1))
+          sleep $POLL_INTERVAL
+        done
+
+        echo "::error::AITestPilot timed out after ${TIMEOUT_MINUTES} minutes"
+        echo "status=timeout" >> $GITHUB_OUTPUT
+        exit 1
+
+    - name: Post PR comment
+      if: steps.trigger.outputs.skipped != 'true' && github.event_name == 'pull_request'
+      uses: actions/github-script@v7
+      env:
+        API_URL: ${{ inputs.api_url }}
+        API_KEY: ${{ inputs.api_key }}
+      with:
+        script: |
+          const runId = '${{ steps.trigger.outputs.run_id }}';
+          const status = '${{ steps.wait.outputs.status }}';
+          const passRate = '${{ steps.wait.outputs.pass_rate }}';
+          const bugsFound = '${{ steps.wait.outputs.bugs_found }}';
+          const mode = '${{ steps.trigger.outputs.mode }}';
+          const caseCount = '${{ steps.trigger.outputs.case_count }}';
+
+          const statusEmoji = status === 'PASSED' ? '✅' : status === 'FAILED' ? '❌' : '⏱️';
+
+          const body = `## ${statusEmoji} AITestPilot Smart Test Results
+
+          | Metric | Value |
+          |--------|-------|
+          | Status | ${status} |
+          | Mode | ${mode} |
+          | Cases | ${caseCount} |
+          | Pass Rate | ${passRate}% |
+          | Bugs Found | ${bugsFound} |
+
+          > Run ID: \`${runId}\`
+          > Powered by [CaseMindPilot](https://github.com/casemindpilot)`;
+
+          github.rest.issues.createComment({
+            issue_number: context.issue.number,
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            body
+          });
+
+    - name: Set outputs
+      if: steps.trigger.outputs.skipped != 'true'
+      shell: bash
+      run: |
+        echo "run_id=${{ steps.trigger.outputs.run_id }}" >> $GITHUB_OUTPUT
+        echo "status=${{ steps.wait.outputs.status }}" >> $GITHUB_OUTPUT
+        echo "pass_rate=${{ steps.wait.outputs.pass_rate }}" >> $GITHUB_OUTPUT
+        echo "bugs_found=${{ steps.wait.outputs.bugs_found }}" >> $GITHUB_OUTPUT

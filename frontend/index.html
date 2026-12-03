@@ -1,9 +1,10 @@
 <!doctype html>
-<html class="dark" lang="zh-CN">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>CaseMind</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>CaseMindPilot</title>
 
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -16,54 +17,10 @@
       rel="stylesheet"
     />
 
-    <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-    <script>
-      tailwind.config = {
-        darkMode: 'class',
-        theme: {
-          extend: {
-            colors: {
-              primary: '#cfbcff',
-              'on-primary': '#381e72',
-              'primary-container': '#6750a4',
-              'on-primary-container': '#e0d2ff',
-              secondary: '#cdc0e9',
-              'secondary-container': '#4d4465',
-              tertiary: '#e7c365',
-              error: '#ffb4ab',
-              'error-container': '#93000a',
-              'on-error-container': '#ffdad6',
-              background: '#141218',
-              surface: '#141218',
-              'surface-dim': '#141218',
-              'surface-bright': '#3b383e',
-              'surface-container-lowest': '#0f0d13',
-              'surface-container-low': '#1d1b20',
-              'surface-container': '#211f24',
-              'surface-container-high': '#2b292f',
-              'surface-container-highest': '#36343a',
-              'on-surface': '#e6e0e9',
-              'on-surface-variant': '#cbc4d2',
-              outline: '#948e9c',
-              'outline-variant': '#494551',
-            },
-            fontFamily: {
-              sans: ['Manrope', 'system-ui', 'sans-serif'],
-              display: ['Manrope', 'sans-serif'],
-              mono: ['"Space Grotesk"', 'monospace'],
-            },
-            borderRadius: {
-              DEFAULT: '0.5rem',
-              md: '0.75rem',
-              lg: '1rem',
-              xl: '1.5rem',
-            },
-          },
-        },
-      };
-    </script>
   </head>
-  <body class="bg-background text-on-surface font-sans">
+  <!-- 主题与字体完全由 styles.css 的 CSS Token（--c-*）控制（bug单#10/#20）：
+       不要在此挂 Tailwind/工具类样式，避免特异性钉死主题色。 -->
+  <body>
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>

@@ -31,7 +31,7 @@ def _node_id(file_id: str, path_titles: list[str]) -> str:
 # ---- .xmind 原生 ----
 
 def _read_xmind_content(path: Path) -> dict | list:
-    """优先 content.json（XMind Zen / 2020+），回退 content.xml + 简易解析。"""
+    """Read JSON workbooks and explicitly reject the legacy XML format."""
     with zipfile.ZipFile(path) as zf:
         names = zf.namelist()
         if "content.json" in names:
@@ -50,10 +50,16 @@ def _walk_xmind_topic(
     parent_id: str | None,
     out: list[LegacyXMindNode],
     depth: int,
+    seen: set[str],
+    position: tuple[int, ...],
+    sheet_title: str,
 ) -> str:
     title = (topic.get("title") or "").strip() or "(空节点)"
     full_path = parent_path + [title]
     nid = _node_id(file_id, full_path)
+    if nid in seen:
+        nid = _node_id(file_id, [*full_path, f"position:{position}"])
+    seen.add(nid)
 
     children_block = topic.get("children") or {}
     raw_children = []
@@ -72,9 +78,10 @@ def _walk_xmind_topic(
             note = (plain.get("content") or "").strip()
 
     child_ids: list[str] = []
-    for child in raw_children:
+    for index, child in enumerate(raw_children):
         if isinstance(child, dict):
-            cid = _walk_xmind_topic(child, file_id, full_path, nid, out, depth + 1)
+            cid = _walk_xmind_topic(child, file_id, full_path, nid, out, depth + 1,
+                                    seen, (*position, index), sheet_title)
             child_ids.append(cid)
 
     out.append(LegacyXMindNode(
@@ -86,6 +93,7 @@ def _walk_xmind_topic(
         children_ids=child_ids,
         is_leaf=not child_ids,
         note=note,
+        source_sheet=sheet_title,
     ))
     return nid
 
@@ -94,17 +102,33 @@ def parse_xmind(path: Path, file_id: str | None = None) -> LegacyXMindTree:
     from backend.core.timeutil import utc_iso_z
 
     raw = _read_xmind_content(path)
-    # XMind Zen content.json 是 list[sheet]；取第一个 sheet 的 rootTopic
     sheets: list[dict] = raw if isinstance(raw, list) else [raw]
     if not sheets:
         raise ValueError(".xmind 文件不含任何 sheet")
-    root_topic = sheets[0].get("rootTopic") if isinstance(sheets[0], dict) else None
-    if not isinstance(root_topic, dict):
-        raise ValueError(".xmind 文件不含 rootTopic")
-
     fid = file_id or file_content_id(path)
     nodes: list[LegacyXMindNode] = []
-    root_id = _walk_xmind_topic(root_topic, fid, [], None, nodes, 0)
+    warnings: list[ParseWarning] = []
+    title = path.stem
+    workbook_root = _node_id(fid, ["workbook", title]) if len(sheets) > 1 else None
+    seen = {workbook_root} if workbook_root else set()
+    child_ids = []
+    for i, sheet in enumerate(sheets):
+        sheet_name = (sheet.get("title") if isinstance(sheet, dict) else None) or f"画布 {i + 1}"
+        topic = sheet.get("rootTopic") if isinstance(sheet, dict) else None
+        if not isinstance(topic, dict):
+            warnings.append(ParseWarning(code="XMIND_MISSING_ROOT", sheet=sheet_name,
+                                         message="画布没有根节点，已跳过"))
+            continue
+        child_ids.append(_walk_xmind_topic(
+            topic, fid, [title] if workbook_root else [], workbook_root, nodes, int(bool(workbook_root)),
+            seen, (i,), sheet_name,
+        ))
+    if not child_ids:
+        raise ValueError(".xmind 文件不含有效根节点")
+    root_id = workbook_root or child_ids[0]
+    if workbook_root:
+        nodes.append(LegacyXMindNode(node_id=workbook_root, title=title, depth=0,
+                                     path=[title], children_ids=child_ids))
 
     st = path.stat()
     return LegacyXMindTree(
@@ -116,7 +140,8 @@ def parse_xmind(path: Path, file_id: str | None = None) -> LegacyXMindTree:
         uploaded_at=utc_iso_z(),
         root_id=root_id,
         nodes=nodes,
-        parse_warnings=[],
+        parse_warnings=warnings,
+        parse_version=2,
     )
 
 
@@ -156,6 +181,7 @@ def parse_xmind_md(path: Path, file_id: str | None = None) -> LegacyXMindTree:
     parent_to_children: dict[str, list[str]] = {root_id: []}
     # 解析栈：(depth, node_id, path_titles)
     stack: list[tuple[int, str, list[str]]] = [(0, root_id, root_path)]
+    section_depth = 0
 
     def add_node(depth: int, title: str):
         while stack and stack[-1][0] >= depth:
@@ -176,7 +202,7 @@ def parse_xmind_md(path: Path, file_id: str | None = None) -> LegacyXMindTree:
                 message=f"重复节点路径：{' / '.join(full_path)}",
                 node_path=list(full_path),
             ))
-            return
+            nid = _node_id(file_id, [*full_path, str(len(order))])
         raw[nid] = {
             "node_id": nid, "title": title, "depth": depth,
             "path": full_path, "parent_id": parent_id,
@@ -195,6 +221,7 @@ def parse_xmind_md(path: Path, file_id: str | None = None) -> LegacyXMindTree:
         m = _MD_HEADER_RE.match(line)
         if m:
             depth = len(m.group(1))
+            section_depth = depth
             title = m.group(2).strip()
             add_node(depth, title)
             continue
@@ -203,8 +230,7 @@ def parse_xmind_md(path: Path, file_id: str | None = None) -> LegacyXMindTree:
         if m:
             indent = len(m.group(1).expandtabs(4))
             title = m.group(2).strip()
-            current_top_depth = stack[-1][0] if stack else 0
-            list_depth = max(current_top_depth + 1, 1 + indent // 2)
+            list_depth = section_depth + 1 + indent // 2
             add_node(list_depth, title)
             continue
 
@@ -234,6 +260,7 @@ def parse_xmind_md(path: Path, file_id: str | None = None) -> LegacyXMindTree:
         root_id=root_id,
         nodes=nodes,
         parse_warnings=warnings,
+        parse_version=2,
     )
 
 

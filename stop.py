@@ -1,90 +1,96 @@
 #!/usr/bin/env python3
-"""CaseMind 停止脚本：按端口杀掉后端(8888) 和 前端(5173) 进程。"""
+"""Stop only the CaseMindPilot launcher recorded by ``run.py``.
+
+This deliberately never kills a process merely because it occupies a port:
+ports may belong to unrelated local applications.
+"""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
-import sys
-import time
+import ctypes
+from ctypes import wintypes
+from pathlib import Path
 
 
-PORTS = [8888, 5173]
-IS_WIN = os.name == "nt"
+ROOT = Path(__file__).resolve().parent
+RUNTIME_FILE = ROOT / ".casemindpilot.runtime.json"
 
 
-def pids_on_port_windows(port: int) -> list[str]:
-    try:
-        out = subprocess.check_output(["netstat", "-ano"], encoding="utf-8", errors="replace")
-    except Exception as e:
-        print(f"[error] netstat 调用失败：{e}")
-        return []
-    pids: set[str] = set()
-    token = f":{port} "
-    for line in out.splitlines():
-        if token in line and "LISTENING" in line:
-            parts = line.strip().split()
-            if parts:
-                pids.add(parts[-1])
-    return list(pids)
-
-
-def kill_process_tree_windows(pid: str) -> None:
-    """Kill a process and all its children (important for uvicorn --reload)."""
-    # 先尝试获取并杀死子进程
-    try:
+def _is_running(pid: int) -> bool:
+    if os.name == "nt":
         result = subprocess.run(
-            ["powershell", "-Command",
-             f"Get-CimInstance Win32_Process | Where-Object {{$_.ParentProcessId -eq {pid}}} | Select-Object -ExpandProperty ProcessId"],
-            capture_output=True, text=True, timeout=3
+            ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
         )
-        if result.stdout.strip():
-            child_pids = [p.strip() for p in result.stdout.split() if p.strip().isdigit()]
-            for child_pid in child_pids:
-                print(f"[stop] 杀子进程 PID={child_pid}")
-                subprocess.call(["taskkill", "/F", "/PID", child_pid],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception:
-        pass
-    
-    # 再杀父进程
-    print(f"[stop] 杀进程 PID={pid}")
-    subprocess.call(["taskkill", "/F", "/PID", pid],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return str(pid) in result.stdout
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
 
 
-def kill_windows(port: int) -> None:
-    pids = pids_on_port_windows(port)
-    if not pids:
-        print(f"[info] 端口 {port} 未被占用")
-        return
-    
-    for pid in pids:
-        kill_process_tree_windows(pid)
-    
-    # 等待端口释放
-    for _ in range(20):
-        remaining = pids_on_port_windows(port)
-        if not remaining:
-            break
-        time.sleep(0.2)
-    
-    if pids_on_port_windows(port):
-        print(f"[warn] 端口 {port} 清理后仍被占用")
-
-
-def kill_unix(port: int) -> None:
-    subprocess.call(f"lsof -ti tcp:{port} | xargs -r kill -9", shell=True)
+def _process_token(pid: int) -> int | None:
+    if os.name != "nt":
+        return None
+    handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return None
+    try:
+        created = wintypes.FILETIME()
+        exited = wintypes.FILETIME()
+        kernel = wintypes.FILETIME()
+        user = wintypes.FILETIME()
+        ok = ctypes.windll.kernel32.GetProcessTimes(
+            handle,
+            ctypes.byref(created), ctypes.byref(exited),
+            ctypes.byref(kernel), ctypes.byref(user),
+        )
+        if not ok:
+            return None
+        return (created.dwHighDateTime << 32) | created.dwLowDateTime
+    finally:
+        ctypes.windll.kernel32.CloseHandle(handle)
 
 
 def main() -> int:
-    for p in PORTS:
-        if IS_WIN:
-            kill_windows(p)
-        else:
-            kill_unix(p)
-    print("[ok] 已尝试清理端口", ", ".join(str(p) for p in PORTS))
+    if not RUNTIME_FILE.exists():
+        print("[info] No CaseMindPilot launcher runtime record found; nothing stopped.")
+        return 0
+    try:
+        data = json.loads(RUNTIME_FILE.read_text(encoding="utf-8"))
+        launcher_pid = int(data["launcher_pid"])
+        expected_token = data.get("process_token")
+    except (OSError, ValueError, KeyError, json.JSONDecodeError) as error:
+        print(f"[warn] Invalid runtime record: {error}")
+        RUNTIME_FILE.unlink(missing_ok=True)
+        return 1
+
+    if not _is_running(launcher_pid):
+        print("[info] Recorded launcher is no longer running.")
+        RUNTIME_FILE.unlink(missing_ok=True)
+        return 0
+
+    if expected_token is not None and _process_token(launcher_pid) != expected_token:
+        print("[warn] Runtime record PID has been reused; refusing to stop it.")
+        RUNTIME_FILE.unlink(missing_ok=True)
+        return 1
+
+    if os.name == "nt":
+        result = subprocess.run(["taskkill", "/F", "/T", "/PID", str(launcher_pid)])
+        if result.returncode != 0:
+            return result.returncode
+    else:
+        os.kill(launcher_pid, 15)
+    RUNTIME_FILE.unlink(missing_ok=True)
+    print(f"[ok] Stopped CaseMindPilot launcher process tree ({launcher_pid}).")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

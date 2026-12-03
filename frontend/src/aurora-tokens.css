@@ -1,0 +1,92 @@
+:root {
+  --ui-font: 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  --ui-mono: 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
+  --ui-sidebar: 224px;
+  --ui-gutter: 28px;
+  --ui-header: 76px;
+  --ui-control: 39px;
+  --ui-control-radius: 9px;
+  --ui-panel-radius: 14px;
+  --ui-modal-radius: 18px;
+  --ui-gap: 20px;
+  --ui-pad: 22px;
+  --ui-fast: 140ms;
+}
+
+body {
+  --ui-shadow: 0 3px 14px rgba(var(--c-shadow-rgb), .1);
+  --ui-overlay-shadow: 0 14px 44px rgba(var(--c-shadow-rgb), .32);
+  --ui-scrim: rgb(23 27 57 / .46);
+  --ui-bg: var(--c-bg);
+  --ui-rail: rgb(var(--c-deep-rgb));
+  --ui-topbar: var(--c-bg);
+  --ui-panel: var(--c-panel-solid);
+  --ui-tint: rgb(var(--c-card2-rgb));
+  --ui-wash: rgba(var(--c-primary-rgb), .08);
+  --ui-selected: rgba(var(--c-primary-rgb), .15);
+  --ui-action: var(--c-primary);
+  --ui-action-ink: var(--c-on-primary);
+  --ui-ink-button: var(--c-primary);
+  --ui-ink-button-text: var(--c-on-primary);
+  --ui-ai-fill: var(--ui-tint);
+  --ui-hero-text: var(--c-text);
+  --ui-hero-sub: var(--c-text-2);
+  --ui-hero-haze: rgba(var(--c-deep-rgb), .86);
+  color-scheme: dark;
+}
+
+body[data-theme='dawniris'] {
+  color-scheme: light;
+  --c-bg: #f7f8fd;
+  --c-deep-rgb: 239, 240, 253;
+  --c-panel-solid: #ffffff;
+  --c-card-rgb: 255, 255, 255;
+  --c-card2-rgb: 243, 245, 252;
+  --c-panel-rgb: 239, 242, 253;
+  --c-input-rgb: 252, 252, 255;
+  --c-border: #e4e7f4;
+  --c-border-soft: #edf0f8;
+  --c-border-strong: #c7cde1;
+  --c-scroll: #a6afc8;
+  --c-text: #151a2f;
+  --c-text-2: #38405b;
+  --c-text-3: #535e7b;
+  --c-text-4: #626c86;
+  --c-placeholder: #65708d;
+  --c-primary: #354bd5;
+  --c-primary-rgb: 53, 75, 213;
+  --c-primary-bright: #293ebc;
+  --c-primary-deep: #3e50d8;
+  --c-primary-deep-rgb: 62, 80, 216;
+  --c-primary-glow: #7d51ea;
+  --c-on-primary: #ffffff;
+  --c-ok: #087555;
+  --c-ok-rgb: 8, 117, 85;
+  --c-warn: #895012;
+  --c-warn-rgb: 137, 80, 18;
+  --c-bad-soft: #a23450;
+  --c-bad-soft-rgb: 162, 52, 80;
+  --c-bad-strong: #942c48;
+  --c-bad-strong-rgb: 148, 44, 72;
+  --c-bad-text: #88243e;
+  --c-info: #354bd5;
+  --c-info-rgb: 53, 75, 213;
+  --c-hover-rgb: 53, 62, 118;
+  --c-shadow-rgb: 67, 83, 154;
+  --ui-rail: linear-gradient(148deg, #edecfc 0%, #f5f5fd 62%, #f1f3fe 100%);
+  --ui-bg: linear-gradient(145deg, #eff0fd 0%, #f7f8fd 38%, #f9faff 100%);
+  --ui-topbar: #f2f3fc;
+  --ui-shadow: 0 3px 14px rgba(var(--c-shadow-rgb), .065);
+  --ui-overlay-shadow: 0 13px 44px rgb(51 61 114 / .2);
+  --ui-scrim: rgb(37 45 88 / .32);
+  --ui-ink-button: #171d36;
+  --ui-ink-button-text: #fff;
+  --ui-ai-fill: linear-gradient(135deg, #f7f5ff, #eae9ff 52%, #e0edff);
+  --ui-hero-text: #151a2f;
+  --ui-hero-sub: #30395c;
+  --ui-hero-haze: transparent;
+}
+
+@media (max-width: 1320px) { :root { --ui-gutter: 24px; } }
+@media (max-width: 900px) { :root { --ui-gutter: 20px; --ui-header: 64px; } }
+@media (max-width: 560px) { :root { --ui-gutter: 16px; --ui-header: 62px; --ui-pad: 16px; --ui-gap: 16px; } }

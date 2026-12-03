@@ -168,7 +168,7 @@ def test_delete_missing_returns_404(client):
 
 # ---- 重建 -----------------------------------------------------------------
 
-def test_rebuild_preserves_edited_with_orphan_flag(client):
+def test_rebuild_without_model_preserves_all_knowledge(client):
     kp_store.save_all(PROJECT, [
         _make_kp("KP_登录_br_0001", edited=True),
         _make_kp("KP_登录_br_0002", edited=False),
@@ -176,16 +176,17 @@ def test_rebuild_preserves_edited_with_orphan_flag(client):
     r = client.post("/api/knowledge/rebuild",
                     json={"project": PROJECT, "keep_edited": True})
     assert r.status_code == 200
+    assert r.json()["status"] == "needs_model"
     assert r.json()["preserved_edited"] == 1
     remaining = kp_store.load_all(PROJECT)
-    assert len(remaining) == 1
-    assert remaining[0].kp_id == "KP_登录_br_0001"
-    assert remaining[0].orphan is True
+    assert len(remaining) == 2
+    assert all(not kp.orphan for kp in remaining)
 
 
-def test_rebuild_without_keep_edited_clears_all(client):
+def test_rebuild_without_model_does_not_drop_edited_knowledge(client):
     kp_store.save_all(PROJECT, [_make_kp(edited=True)])
     r = client.post("/api/knowledge/rebuild",
                     json={"project": PROJECT, "keep_edited": False})
     assert r.status_code == 200
-    assert kp_store.load_all(PROJECT) == []
+    assert r.json()["status"] == "needs_model"
+    assert len(kp_store.load_all(PROJECT)) == 1

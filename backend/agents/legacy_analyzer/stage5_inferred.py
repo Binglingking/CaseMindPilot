@@ -122,11 +122,21 @@ def _signal_file_key(
 
 def _apply_review_status(
     items: list[InferredKnowledgePoint],
+    batch: NormalizedBatch,
     *,
     auto_accept: bool,
 ) -> list[InferredKnowledgePoint]:
+    case_text = {case.case_id: " ".join((case.title, case.preconditions,
+                                       *(value for pair in case.step_pairs for value in pair)))
+                 for case in batch.case_units}
+    node_text = {node.node_id: " ".join((*node.path, node.title, node.note))
+                 for node in batch.xmind_leaves}
     for ikp in items:
-        if auto_accept and ikp.confidence >= CONFIDENCE_AUTO_ACCEPT:
+        statement = " ".join(ikp.content.split())
+        source_texts = [case_text.get(ref.case_id, "") if ref.kind == "case"
+                        else node_text.get(ref.node_id, "") for ref in [ikp.source, *ikp.aggregated_from]]
+        verified = bool(statement) and any(statement in " ".join(text.split()) for text in source_texts)
+        if auto_accept and verified and ikp.confidence >= CONFIDENCE_AUTO_ACCEPT:
             ikp.auto_accepted = True
             ikp.review_status = "ready_to_build"
             ikp.reviewed_at = utc_iso_z()
@@ -347,7 +357,7 @@ def summarize_signals(
                     file_key, item_idx, now,
                 ))
 
-    all_ikps = _apply_review_status(all_ikps, auto_accept=auto_accept)
+    all_ikps = _apply_review_status(all_ikps, batch, auto_accept=auto_accept)
     ready_count = sum(1 for ikp in all_ikps if ikp.review_status == "ready_to_build")
     pending_count = sum(1 for ikp in all_ikps if ikp.review_status == "pending_review")
     logger.info(

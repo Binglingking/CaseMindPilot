@@ -1,31 +1,22 @@
-"""反馈记录（FeedbackRecord）持久化。
-
-文件布局：
-
-    memory/<project>/
-    ├── feedback.json           # FeedbackRecord[]
-    └── feedback.seq.json       # {"seq": <int>}
-
-职责：纯 IO + 序号；聚合/过滤/few-shot 选择逻辑放 services/feedback_service.py。
-写入一律原子（先 .tmp 再 rename）。
-"""
+"""用户反馈持久化（SQLite）。"""
 from __future__ import annotations
 
-import json
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable
 
-from pydantic import TypeAdapter, ValidationError
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from backend.core.project import project_manager
+from backend.db.models import Feedback, Project, Sequence
+from backend.db.session import session_scope
 from backend.schemas.feedback import FeedbackRecord
 
 
 FEEDBACK_FILE = "feedback.json"
 SEQ_FILE = "feedback.seq.json"
+_SEQUENCE_NAME = "feedback"
 
-
-# ---- paths -----------------------------------------------------------------
 
 def _path(project: str) -> Path:
     return project_manager.mem_dir(project) / FEEDBACK_FILE
@@ -35,113 +26,122 @@ def _seq_path(project: str) -> Path:
     return project_manager.mem_dir(project) / SEQ_FILE
 
 
-# ---- sequence --------------------------------------------------------------
-
 def _project_slug(project: str) -> str:
     slug = "".join(
-        ch for ch in project
-        if ("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("0" <= ch <= "9") or ch in "_-"
+        char for char in project
+        if ("a" <= char <= "z") or ("A" <= char <= "Z") or ("0" <= char <= "9") or char in "_-"
     )[:8]
     return slug or "x"
 
 
-def _load_seq(project: str) -> int:
-    p = _seq_path(project)
-    if not p.exists():
-        return 0
-    try:
-        return int(json.loads(p.read_text(encoding="utf-8")).get("seq", 0))
-    except Exception:
-        return 0
-
-
-def _save_seq(project: str, n: int) -> None:
-    _seq_path(project).write_text(
-        json.dumps({"seq": n}, ensure_ascii=False), encoding="utf-8",
-    )
+def _ensure_project(session, project: str) -> None:
+    if session.get(Project, project) is None:
+        session.add(Project(project=project))
+        session.flush()
 
 
 def next_feedback_id(project: str) -> str:
-    """fb_<slug>_<seq:06d>"""
-    n = _load_seq(project) + 1
-    _save_seq(project, n)
-    return f"fb_{_project_slug(project)}_{n:06d}"
+    with session_scope() as session:
+        _ensure_project(session, project)
+        statement = sqlite_insert(Sequence).values(
+            project=project,
+            name=_SEQUENCE_NAME,
+            next_value=2,
+        ).on_conflict_do_update(
+            index_elements=["project", "name"],
+            set_={"next_value": Sequence.next_value + 1},
+        ).returning(Sequence.next_value)
+        next_value = session.execute(statement).scalar_one()
+    return f"fb_{_project_slug(project)}_{next_value - 1:06d}"
 
 
-# ---- read / write ----------------------------------------------------------
+def _row_from_model(project: str, record: FeedbackRecord) -> Feedback:
+    return Feedback(
+        project=project,
+        feedback_id=record.feedback_id,
+        target_type=record.target_type,
+        target_id=record.target_id,
+        kind=record.kind,
+        module=record.module,
+        pipeline_id=record.pipeline_id,
+        created_at=record.created_at,
+        payload=record.model_dump(),
+    )
 
-_ADAPTER = TypeAdapter(list[FeedbackRecord])
+
+def _model_from_row(row: Feedback) -> FeedbackRecord:
+    return FeedbackRecord.model_validate(row.payload)
 
 
 def load_all(project: str) -> list[FeedbackRecord]:
-    p = _path(project)
-    if not p.exists():
-        return []
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-    except Exception:
-        return []
-    try:
-        return _ADAPTER.validate_python(data)
-    except ValidationError:
-        out: list[FeedbackRecord] = []
-        for item in data if isinstance(data, list) else []:
+    with session_scope() as session:
+        rows = session.scalars(
+            select(Feedback)
+            .where(Feedback.project == project)
+            .order_by(Feedback.feedback_id)
+        ).all()
+        result: list[FeedbackRecord] = []
+        for row in rows:
             try:
-                out.append(FeedbackRecord.model_validate(item))
-            except ValidationError:
+                result.append(_model_from_row(row))
+            except Exception:
                 continue
-        return out
+        return result
 
 
 def save_all(project: str, records: Iterable[FeedbackRecord]) -> None:
-    p = _path(project)
-    data = [r.model_dump() for r in records]
-    tmp = p.with_suffix(p.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(p)
+    unique = {record.feedback_id: record for record in records}
+    with session_scope() as session:
+        _ensure_project(session, project)
+        session.execute(delete(Feedback).where(Feedback.project == project))
+        session.add_all(_row_from_model(project, record) for record in unique.values())
 
 
-def find_by_id(project: str, feedback_id: str) -> Optional[FeedbackRecord]:
-    for r in load_all(project):
-        if r.feedback_id == feedback_id:
-            return r
-    return None
+def find_by_id(project: str, feedback_id: str) -> FeedbackRecord | None:
+    with session_scope() as session:
+        row = session.get(Feedback, {"project": project, "feedback_id": feedback_id})
+        return _model_from_row(row) if row is not None else None
 
 
 def append_one(project: str, record: FeedbackRecord) -> FeedbackRecord:
-    all_r = load_all(project)
-    all_r.append(record)
-    save_all(project, all_r)
+    with session_scope() as session:
+        _ensure_project(session, project)
+        row = session.get(Feedback, {"project": project, "feedback_id": record.feedback_id})
+        if row is not None:
+            session.delete(row)
+            session.flush()
+        session.add(_row_from_model(project, record))
     return record
 
 
 def delete_one(project: str, feedback_id: str) -> bool:
-    all_r = load_all(project)
-    left = [r for r in all_r if r.feedback_id != feedback_id]
-    if len(left) == len(all_r):
-        return False
-    save_all(project, left)
+    with session_scope() as session:
+        row = session.get(Feedback, {"project": project, "feedback_id": feedback_id})
+        if row is None:
+            return False
+        session.delete(row)
     return True
 
 
 def clear_all(project: str) -> None:
-    """清空反馈；序号保持单调，不重置。"""
-    p = _path(project)
-    if p.exists():
-        p.unlink()
+    with session_scope() as session:
+        session.execute(delete(Feedback).where(Feedback.project == project))
 
-
-# ---- 查询辅助（薄，给 service 用） -----------------------------------------
 
 def find_by_target(project: str, target_id: str) -> list[FeedbackRecord]:
-    return [r for r in load_all(project) if r.target_id == target_id]
+    with session_scope() as session:
+        rows = session.scalars(
+            select(Feedback)
+            .where(Feedback.project == project, Feedback.target_id == target_id)
+            .order_by(Feedback.created_at, Feedback.feedback_id)
+        ).all()
+        return [_model_from_row(row) for row in rows]
 
 
 def find_latest_per_target(project: str) -> dict[str, FeedbackRecord]:
-    """同一 target_id 只保留最新一条（按 created_at 字典序）。"""
     latest: dict[str, FeedbackRecord] = {}
-    for r in load_all(project):
-        prev = latest.get(r.target_id)
-        if prev is None or r.created_at > prev.created_at:
-            latest[r.target_id] = r
+    for record in load_all(project):
+        current = latest.get(record.target_id)
+        if current is None or record.created_at > current.created_at:
+            latest[record.target_id] = record
     return latest

@@ -1,19 +1,8 @@
-"""MemoryAgent — incremental diff-aware memory builder.
-
-Pipeline:
-  1. Scan all configured folders → list of ScannedFile
-  2. Diff against file_index.json using (size, mtime, hash)
-  3. For each new/changed file:
-       parse → chunk → embed → add to vector store
-       → LLM per-doc summary → cache to per_doc/<sha>.md
-  4. For deleted files:
-       remove from vector store + delete cached summary
-  5. Synthesize memory.md from ALL cached per-doc summaries
-  6. Derive memory_prompt.txt from memory.md
-"""
+"""Incrementally prepare documents, search indexes and knowledge before publication."""
 from __future__ import annotations
 
-import json
+import hashlib
+import os
 import re
 import time
 from datetime import datetime
@@ -24,22 +13,59 @@ from backend.agents.memory_progress_tracker import controller_manager
 from backend.config import settings
 from backend.core import folders as folders_store
 from backend.core.chunker import chunk_text
-from backend.core.file_index import FileIndex, IndexEntry, load_index, save_index
+from backend.core.file_index import FileIndex, IndexEntry, load_index, replace_index
 from backend.core.file_scanner import ScannedFile, hash_file, scan_many
 from backend.core.llm import LLMConfig, chat
 from backend.core.parser import parse_file
 from backend.core.project import project_manager
-from backend.core.timeutil import utc_compact, utc_iso_z
+from backend.core.timeutil import utc_iso_z
 from backend.core.vector_store import VectorStore
+from backend.db.models import PerDocSummary
+from backend.db.session import session_scope
+from backend.services import memory_version_service
+from backend.services.memory_file_store import read_per_doc
 
 
 PER_DOC_DIR = "per_doc"
 
 
-def _per_doc_dir(project: str) -> Path:
-    d = project_manager.mem_dir(project) / PER_DOC_DIR
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+class _BuildCancelled(Exception):
+    pass
+
+
+def _virtual_docs(project: str) -> list[dict]:
+    """读取项目下虚拟上传目录（uploads://<project>）的文档元数据。
+
+    这些文档存在数据库而非本地磁盘，本地文件扫描器
+    看不到它们，因此需要单独纳入记忆构建。
+    """
+    from backend.services import document_store
+    return document_store.list_current_docs(project)
+
+
+def _hash_virtual_doc(project: str, sf: ScannedFile) -> str:
+    """虚拟文档的稳定哈希：优先用 DB 中的 doc_id（内容 sha256），否则现算。
+
+    这样同一份上传内容重复构建不会被误判为变更，也能复用 per_doc 摘要缓存。
+    """
+    if sf.doc_id:
+        return sf.doc_id
+    from backend.services import document_store
+
+    content = document_store.read(project, sf.doc_id) or b""
+    return hashlib.sha256(content).hexdigest()
+
+
+def _load_virtual_doc_text(project: str, doc: dict) -> str:
+    """从 DB 读取上传文档并解析为文本。"""
+    from backend.services import document_store
+    from backend.core.parser import parse_bytes
+
+    filename = doc.get("filename") or ""
+    content = document_store.read(project, doc.get("doc_id") or "")
+    if not content:
+        return ""
+    return parse_bytes(filename, content)
 
 
 def _memory_md_path(project: str) -> Path:
@@ -58,243 +84,248 @@ class MemoryAgent(AgentBase):
     # ------------------------------------------------------------------
 
     def scan(self) -> dict:
-        """Return what would be scanned — dry-run, no index writes."""
+        """Return what would be scanned — dry-run, no index writes.
+
+        包含两类来源：本地目录文件，以及存在数据库里的虚拟上传文档
+        （``uploads://<项目>``，K8s 下无本地磁盘）。
+        """
         roots = folders_store.list_folders(self.project)
         files = scan_many(roots)
+        virtual_files = self._scan_virtual_docs(roots)
+        all_files = list(files) + virtual_files
         by_root: dict[str, list[dict]] = {r: [] for r in roots}
-        for f in files:
+        for f in all_files:
             by_root.setdefault(f.root, []).append({
                 "path": f.path, "rel_path": f.rel_path,
                 "size": f.size, "mtime": f.mtime,
+                "virtual": f.virtual,
             })
         return {
             "folders": roots,
-            "file_count": len(files),
+            "file_count": len(all_files),
             "files_by_root": by_root,
         }
 
+    def _scan_virtual_docs(self, roots: list[str]) -> list[ScannedFile]:
+        """把虚拟上传目录里的文档转成 ScannedFile（仅取元数据）。"""
+        out: list[ScannedFile] = []
+        for root in roots:
+            if not folders_store.is_virtual_path(root):
+                continue
+            if folders_store.virtual_project(root) != self.project:
+                raise ValueError("上传目录与项目不匹配")
+            for doc in _virtual_docs(self.project):
+                filename = doc.get("filename") or ""
+                if not filename:
+                    continue
+                vpath = f"{root}/{filename}"
+                out.append(ScannedFile(
+                    path=vpath,
+                    rel_path=filename,
+                    root=root,
+                    size=int(doc.get("size", 0) or 0),
+                    mtime=datetime.fromisoformat(doc["uploaded_at"].replace("Z", "+00:00")).timestamp(),
+                    virtual=True,
+                    doc_id=str(doc.get("doc_id") or ""),
+                ))
+        return out
+
     def build(self, llm_cfg: LLMConfig, force_files: list[str] | None = None,
               rebuild_all: bool = False, incremental: bool = True) -> dict:
-        """Incremental build. If rebuild_all, drop caches first."""
-        roots = folders_store.list_folders(self.project)
-        if not roots:
-            raise RuntimeError("No folders configured — please add at least one local folder.")
+        """Prepare a corpus off to the side, then publish its database state together."""
+        with memory_version_service.memory_write_lock(self.project, blocking=False):
+            return self._build(llm_cfg, force_files, rebuild_all, incremental)
 
-        # Initialize progress controller
+    def _build(self, llm_cfg, force_files, rebuild_all, incremental) -> dict:
+        from backend.api.routes_settings import get_runtime_features
+        from backend.agents.knowledge_extractor import KnowledgeExtractor
+        from backend.core import kp_store
+
         controller = controller_manager.get_or_create(self.project)
-        
-        idx = load_index(self.project)
-        store = VectorStore(self.project)
-
-        if rebuild_all:
-            # wipe per-doc + vector by re-init
-            for f in _per_doc_dir(self.project).glob("*.md"):
-                f.unlink()
-            idx = FileIndex()
-            # wipe vector store files
-            for pth in [store.index_path, store.npy_path, store.meta_path]:
-                if pth.exists():
-                    pth.unlink()
-            store = VectorStore(self.project)
-
-        scanned = scan_many(roots)
-        scanned_map = {s.path: s for s in scanned}
-        
-        # Start progress tracking
-        controller.start(total_files=len(scanned))
-        controller.update_progress(step=1, step_name="扫描文件夹", message=f"扫描到 {len(scanned)} 个文件")
-
-        force_set = {str(Path(p).resolve()) for p in (force_files or [])}
-
+        controller.start(total_files=0)
         added, updated, skipped, removed = [], [], [], []
-        log: list[str] = []
-        # 收集本轮处理过的 (source_file, doc_version, chunks)——供下游 KnowledgeExtractor 用。
-        extraction_batch: list[tuple[str, str, list]] = []
-
+        log = []
+        result = {"project": self.project, "added": added, "updated": updated,
+                  "skipped": skipped, "removed": removed, "log": log}
         try:
-            # --- 1) detect removed files ---
-            controller.update_progress(step=2, step_name="检测删除文件", 
-                                       processed_files=0,
-                                       message="正在比对索引...")
-            
-            for key in list(idx.files.keys()):
-                if key not in scanned_map:
-                    entry = idx.files.pop(key)
-                    store.remove_source(_source_key(entry.path))
-                    sp = project_manager.mem_dir(self.project) / entry.summary_path
-                    if entry.summary_path and sp.exists():
-                        sp.unlink()
-                    removed.append(key)
-                    log.append(f"removed: {key}")
+            revision = memory_version_service.current_revision(self.project)
+            roots = folders_store.list_folders(self.project)
+            if not roots:
+                raise ValueError("请至少配置一个资料目录")
+            unavailable = [root for root in roots if not folders_store.is_virtual_path(root)
+                           and not Path(root).is_dir()]
+            if unavailable:
+                raise ValueError("资料目录不可访问：" + "、".join(unavailable))
+            scanned = scan_many(roots) + self._scan_virtual_docs(roots)
+            scanned_map = {sf.path: sf for sf in scanned}
+            result["roots"] = roots
+            controller.update_progress(step=1, step_name="扫描文件夹", total_files=len(scanned))
 
-            # --- 2) detect new / changed / force files ---
-            to_process: list[ScannedFile] = []
-            for sf in scanned:
-                # Check for cancellation
-                if controller.check_should_cancel():
-                    controller.complete(error="用户取消")
-                    return {"added": added, "updated": updated, "skipped": skipped, "removed": removed, "log": log}
-                
-                prev = idx.files.get(sf.path)
-                forced = sf.path in force_set
-                changed = (prev is None) or (prev.size != sf.size) or (prev.mtime != sf.mtime)
-                if forced or changed:
-                    to_process.append(sf)
-                else:
+            previous = load_index(self.project)
+            store = VectorStore(self.project)
+            chunks = store.all_chunks()
+            reindex = rebuild_all or (bool(previous.files) and not chunks)
+            reindex |= any(chunk.metadata.get("embedding_model") != settings.embedding_model
+                           or chunk.metadata.get("parser_revision") != 2 for chunk in chunks)
+            reindex |= store.stats()["vectors"] != len(chunks)
+            if reindex:
+                store.clear(persist=False)
+            indexed_ids = {chunk.metadata.get("document_id") for chunk in store.all_chunks()}
+            force_set = {str(p) if folders_store.is_virtual_path(p) else str(Path(p).resolve())
+                         for p in (force_files or [])}
+            staged_idx = FileIndex()
+            staged_summaries: dict[str, str] = {}
+            summaries: list[str] = []
+            replacements = []
+            removed.extend(path for path in previous.files if path not in scanned_map)
+            obsolete_ids = {_document_id(path) for path in removed}
+            controller.update_progress(step=2, step_name="比对内容指纹")
+            for i, sf in enumerate(scanned, 1):
+                self._build_checkpoint(controller)
+                virtual = sf.virtual
+                digest = _hash_virtual_doc(self.project, sf) if virtual else hash_file(sf.path)
+                prior = previous.files.get(sf.path)
+                doc_id = _document_id(sf.path)
+                cached = _read_summary(self.project, prior.summary_path) if prior else None
+                if (not reindex and sf.path not in force_set and prior and prior.hash == digest
+                        and doc_id in indexed_ids and cached is not None):
                     skipped.append(sf.path)
+                    summaries.append(cached)
+                    staged_idx.files[sf.path] = prior
+                    continue
 
-            # --- 3) process each ---
-            controller.update_progress(step=3, step_name="处理新增/变更文件", 
-                                       processed_files=0,
-                                       total_files=len(to_process),
-                                       message=f"待处理 {len(to_process)} 个文件")
-            
-            for i, sf in enumerate(to_process):
-                # Check pause
-                while controller.check_should_pause():
-                    time.sleep(0.5)
-                    if controller.check_should_cancel():
-                        controller.complete(error="用户取消")
-                        return {"added": added, "updated": updated, "skipped": skipped, "removed": removed, "log": log}
-                
-                # Check cancel
-                if controller.check_should_cancel():
-                    controller.complete(error="用户取消")
-                    return {"added": added, "updated": updated, "skipped": skipped, "removed": removed, "log": log}
-                
+                controller.update_progress(step=3, step_name="解析和分析文档", processed_files=i)
                 try:
-                    h = hash_file(sf.path)
-                except OSError as e:
-                    log.append(f"hash failed: {sf.path} ({e})")
-                    continue
-                
-                prev = idx.files.get(sf.path)
-                if prev is not None and prev.hash == h and sf.path not in force_set:
-                    # mtime changed but content didn't; refresh bookkeeping only
-                    idx.files[sf.path] = IndexEntry(
-                        path=sf.path, size=sf.size, mtime=sf.mtime, hash=h,
-                        ingested_at=prev.ingested_at, summary_path=prev.summary_path,
-                    )
-                    skipped.append(sf.path)
-                    log.append(f"unchanged (hash): {sf.path}")
-                    continue
+                    content = (_load_virtual_doc_text(self.project, {"filename": sf.rel_path, "doc_id": sf.doc_id})
+                               if virtual else parse_file(Path(sf.path)))
+                    if not content.strip():
+                        raise ValueError("没有可提取的文本")
+                    if not virtual and hash_file(sf.path) != digest:
+                        raise ValueError("构建期间文件已变更，请重试")
+                except (OSError, ValueError) as exc:
+                    raise ValueError(f"无法索引 {sf.rel_path}：{exc}") from exc
+                if "[此页未提取到文本，可能需要 OCR]" in content:
+                    log.append(f"部分页面缺少文本层，建议先进行 OCR：{sf.rel_path}")
 
-                try:
-                    text = parse_file(Path(sf.path))
-                except Exception as e:
-                    log.append(f"parse failed: {sf.path} ({e})")
-                    continue
-                if not text.strip():
-                    log.append(f"empty: {sf.path}")
-                    continue
-
-                # vector store: replace by source key
-                src_key = _source_key(sf.path)
-                if store.has_source(src_key):
-                    store.remove_source(src_key)
-                chunks = chunk_text(
-                    text, source=src_key,
-                    size=settings.chunk_size, overlap=settings.chunk_overlap,
-                )
-                store.add_chunks(chunks)
-                doc_version = datetime.utcfromtimestamp(sf.mtime).isoformat() + "Z"
-                extraction_batch.append((src_key, doc_version, chunks))
-
-                # LLM per-doc summary (cached by hash)
-                summary_file = _per_doc_dir(self.project) / f"{h}.md"
-                if summary_file.exists() and sf.path not in force_set and prev and prev.hash == h:
-                    summary_md = summary_file.read_text(encoding="utf-8")
-                    log.append(f"reuse cache: {sf.path}")
-                else:
-                    summary_md = _summarize_doc(sf, text, llm_cfg)
-                    summary_file.write_text(summary_md, encoding="utf-8")
-                    log.append(f"summarized: {sf.path}")
-                    
-                    # Update LLM call count
+                if cached is None or prior.hash != digest or rebuild_all or sf.path in force_set:
+                    cached = _summarize_doc(sf, content, llm_cfg)
                     controller.update_progress(llm_calls=controller.llm_calls + 1)
-
-                rel_summary = str(summary_file.relative_to(project_manager.mem_dir(self.project)))
-                idx.files[sf.path] = IndexEntry(
-                    path=sf.path, size=sf.size, mtime=sf.mtime, hash=h,
-                    ingested_at=utc_iso_z(),
-                    summary_path=rel_summary,
+                summary_id = hashlib.sha256(f"{doc_id}:{digest}".encode()).hexdigest()
+                summary_path = f"{PER_DOC_DIR}/{summary_id}.md"
+                staged_summaries[summary_id] = cached
+                summaries.append(cached)
+                staged_idx.files[sf.path] = IndexEntry(
+                    path=sf.path, size=sf.size, mtime=sf.mtime, hash=digest,
+                    ingested_at=utc_iso_z(), summary_path=summary_path,
                 )
-                if prev is None:
-                    added.append(sf.path)
-                else:
-                    updated.append(sf.path)
-                
-                # Update progress
-                controller.update_progress(processed_files=i + 1, 
-                                          message=f"正在处理第 {i+1}/{len(to_process)} 个文件")
+                location = sf.path if virtual else f"{Path(sf.root).name}/{sf.rel_path}"
+                metadata = {"document_id": doc_id, "document_version": digest,
+                            "embedding_model": settings.embedding_model, "parser_revision": 2,
+                            "source_location": location, "knowledge_source": _source_key(sf.path)}
+                replacements.append((content, Path(sf.rel_path).name, metadata))
+                obsolete_ids.add(doc_id)
+                (updated if prior else added).append(sf.path)
 
-            save_index(self.project, idx)
+            store.remove_documents(obsolete_ids, persist=False)
+            new_chunks = []
+            new_metadata = {}
+            for content, display, metadata in replacements:
+                for chunk in chunk_text(content, source=display, size=settings.chunk_size,
+                                        overlap=settings.chunk_overlap):
+                    new_chunks.append(chunk)
+                    new_metadata[id(chunk)] = {**metadata, "start": chunk.start, "end": chunk.end}
+            store.add_chunks(new_chunks, metadata_fn=lambda chunk: new_metadata[id(chunk)], persist=False)
+            self._build_checkpoint(controller)
 
-            # --- 4) synthesize memory.md ---
-            controller.update_progress(step=4, step_name="保存文件索引", message="正在保存索引...")
-            
-            controller.update_progress(step=5, step_name="合成 memory.md", message="正在调用LLM合成记忆...")
-            memory_md = _synthesize_memory(self.project, idx, llm_cfg, incremental and not rebuild_all)
-            _memory_md_path(self.project).write_text(memory_md, encoding="utf-8")
-            controller.update_progress(llm_calls=controller.llm_calls + 1)
+            controller.update_progress(step=5, step_name="合成记忆摘要")
+            memory_md, prompt = memory_version_service.read_current(self.project)
+            if replacements or removed or not memory_md or not incremental:
+                notes = memory_version_service.read_user_notes(self.project)
+                if notes:
+                    summaries.append("用户补充并确认的独立说明\n" + notes)
+                memory_md = _synthesize_memory(self.project, summaries, llm_cfg)
+                prompt = _build_prompt(self.project, memory_md)
+            self._build_checkpoint(controller)
 
-            # --- 5) derive memory_prompt.txt ---
-            controller.update_progress(step=6, step_name="生成 prompt", message="正在生成prompt...")
-            prompt_txt = _build_prompt(self.project, memory_md)
-            _memory_prompt_path(self.project).write_text(prompt_txt, encoding="utf-8")
+            controller.update_progress(step=7, step_name="校验知识点")
+            features = get_runtime_features()
+            active_chunks = {}
+            for chunk in store.all_chunks():
+                key = (chunk.metadata["knowledge_source"], chunk.metadata["document_version"])
+                active_chunks.setdefault(key, []).append(chunk)
+            existing_kps = kp_store.load_all(self.project)
+            known_versions = {(kp.source.file, kp.doc_version) for kp in existing_kps if not kp.orphan}
+            desired_sources = {source for source, _ in active_chunks}
+            changed_sources = {_source_key(path) for path in removed}
+            changed_sources.update(metadata["knowledge_source"] for _, _, metadata in replacements)
+            if features.enable_knowledge_extraction:
+                targets = [
+                    (source, version, source_chunks)
+                    for (source, version), source_chunks in active_chunks.items()
+                    if source in changed_sources or (source, version) not in known_versions
+                ]
+                merged_kps, kp_result = KnowledgeExtractor(self.project).prepare_incremental(
+                    targets, llm_cfg, desired_sources, strict=True,
+                )
+            else:
+                merged_kps, _ = kp_store.merge_kps(
+                    existing_kps, [], set(), desired_sources, affected_sources=changed_sources,
+                )
+                kp_result = None
+            self._build_checkpoint(controller)
 
-            # --- 6) 可选：结构化知识抽取（feature flag 控制） ---
-            kp_result: dict | None = None
-            try:
-                # 延迟导入，避免 features off 时还强行加载 extractor / kp_store。
-                from backend.api.routes_settings import get_runtime_features
-                if get_runtime_features().enable_knowledge_extraction:
-                    controller.update_progress(step=7, step_name="知识抽取", message="正在抽取知识点...")
-                    from backend.agents.knowledge_extractor import KnowledgeExtractor
-                    live_sources = {_source_key(p) for p in scanned_map.keys()}
-                    kp_result = KnowledgeExtractor(self.project).extract_incremental(
-                        changed_sources=extraction_batch,
-                        llm_cfg=llm_cfg,
-                        live_sources=live_sources,
-                    )
-                    if kp_result:
-                        controller.update_progress(extracted_kps=len(kp_result.get("kps", [])))
-                    log.append(f"knowledge_points: {kp_result}")
-            except Exception as e:
-                # 抽取失败不得影响 memory.md 产出
-                log.append(f"knowledge_extraction failed (ignored): {e!r}")
+            controller.update_progress(step=8, step_name="发布构建结果")
+            summary = (f"新增 {len(added)} · 更新 {len(updated)} · "
+                       f"跳过 {len(skipped)} · 删除 {len(removed)}")
+            with session_scope() as session:
+                memory_version_service.write_current(
+                    session, self.project, memory_md, prompt, expected_revision=revision,
+                )
+                if reindex or replacements or removed:
+                    store.persist(session)
+                    replace_index(session, self.project, staged_idx)
+                for summary_id, contents in staged_summaries.items():
+                    row = session.get(PerDocSummary, (self.project, summary_id))
+                    if row is None:
+                        session.add(PerDocSummary(project=self.project, doc_hash=summary_id,
+                                                  content=contents, updated_at=utc_iso_z()))
+                    else:
+                        row.content = contents
+                        row.updated_at = utc_iso_z()
+                if merged_kps != existing_kps:
+                    kp_store.replace_all(session, self.project, merged_kps)
+                version = memory_version_service.record_version(
+                    session, self.project, "ai_build", summary, memory_md, prompt,
+                )
+            mirrored = memory_version_service.mirror_current(self.project, memory_md, prompt)
 
-            # --- 7) 反哺候选提升：将 ready_to_build 队列内的 IKP 转为正式 KP ---
-            promoted_inferred: dict | None = None
+            promoted_inferred = None
             try:
                 from backend.services.legacy_service import promote_ready_to_build
-                controller.update_progress(step=8, step_name="反哺知识提升",
-                                           message="正在将 build 队列中的反哺候选转为正式知识点...")
                 promoted_inferred = promote_ready_to_build(self.project)
-                log.append(f"promoted_inferred: {promoted_inferred}")
-            except Exception as e:
-                log.append(f"promote_inferred failed (ignored): {e!r}")
-
+            except Exception as exc:
+                log.append(f"历史候选知识点未发布：{exc}")
+            if not mirrored:
+                log.append("摘要已发布到数据库，本地副本更新失败")
             controller.complete()
-            
-            return {
-                "project": self.project,
-                "roots": roots,
-                "added": added,
-                "updated": updated,
-                "skipped": skipped,
-                "removed": removed,
-                "memory_md_path": str(_memory_md_path(self.project)),
-                "memory_prompt_path": str(_memory_prompt_path(self.project)),
-                "vector_stats": store.stats(),
-                "knowledge_points": kp_result,
-                "promoted_inferred": promoted_inferred,
-                "log": log,
-            }
-            
-        except Exception as e:
-            controller.complete(error=str(e))
+            result.update(status="completed", version_id=version["id"], vector_stats=store.stats(),
+                          knowledge_points=kp_result, promoted_inferred=promoted_inferred,
+                          memory_md_path=str(_memory_md_path(self.project)),
+                          memory_prompt_path=str(_memory_prompt_path(self.project)))
+            return result
+        except _BuildCancelled:
+            controller.complete(cancelled=True)
+            return {**result, "status": "cancelled", "added": [], "updated": [], "removed": []}
+        except Exception as exc:
+            controller.complete(error=str(exc))
             raise
+
+    @staticmethod
+    def _build_checkpoint(controller) -> None:
+        while controller.check_should_pause():
+            time.sleep(0.2)
+        if controller.check_should_cancel():
+            raise _BuildCancelled
 
     # ------------------------------------------------------------------
     # memory read/write
@@ -303,34 +334,56 @@ class MemoryAgent(AgentBase):
     def read_memory(self) -> dict:
         md = _memory_md_path(self.project)
         pt = _memory_prompt_path(self.project)
+        memory_md, prompt = memory_version_service.read_current(self.project)
         return {
-            "memory_md": md.read_text(encoding="utf-8") if md.exists() else "",
-            "memory_prompt": pt.read_text(encoding="utf-8") if pt.exists() else "",
+            "memory_md": memory_md,
+            "memory_prompt": prompt,
             "memory_md_path": str(md),
             "memory_prompt_path": str(pt),
         }
 
     def save_memory(self, memory_md: str, regenerate_prompt: bool = True) -> dict:
-        _memory_md_path(self.project).write_text(memory_md, encoding="utf-8")
-        if regenerate_prompt:
-            pt = _build_prompt(self.project, memory_md)
-            _memory_prompt_path(self.project).write_text(pt, encoding="utf-8")
+        with memory_version_service.memory_write_lock(self.project):
+            revision = memory_version_service.current_revision(self.project)
+            prompt = (_build_prompt(self.project, memory_md) if regenerate_prompt
+                      else memory_version_service.read_current(self.project)[1])
+            self._publish_summary(memory_md, prompt, "user_edit", "用户手动编辑记忆摘要", revision)
         return self.read_memory()
 
     def save_prompt(self, prompt_text: str) -> dict:
-        _memory_prompt_path(self.project).write_text(prompt_text, encoding="utf-8")
+        with memory_version_service.memory_write_lock(self.project):
+            revision = memory_version_service.current_revision(self.project)
+            memory_md, _ = memory_version_service.read_current(self.project)
+            self._publish_summary(memory_md, prompt_text, "user_edit", "用户手动编辑记忆提示词", revision)
         return self.read_memory()
+
+    def _publish_summary(self, memory_md: str, prompt: str, source: str, summary: str,
+                         revision: str | None, *, notes: str | None = None) -> None:
+        with session_scope() as session:
+            memory_version_service.write_current(
+                session, self.project, memory_md, prompt, expected_revision=revision,
+            )
+            memory_version_service.record_version(session, self.project, source, summary, memory_md, prompt)
+            if notes is not None:
+                memory_version_service.save_user_notes(session, self.project, notes)
+        memory_version_service.mirror_current(self.project, memory_md, prompt)
 
     # ------------------------------------------------------------------
     # augment: merge user-supplied info into memory.md
     # ------------------------------------------------------------------
 
     def augment(self, info: str, llm_cfg: LLMConfig, note: str = "") -> dict:
+        with memory_version_service.memory_write_lock(self.project):
+            return self._augment(info, llm_cfg, note)
+
+    def _augment(self, info: str, llm_cfg: LLMConfig, note: str) -> dict:
         info = (info or "").strip()
         if not info:
             raise ValueError("补充信息不能为空")
         md_path = _memory_md_path(self.project)
-        current = md_path.read_text(encoding="utf-8") if md_path.exists() else ""
+        revision = memory_version_service.current_revision(self.project)
+        current, _ = memory_version_service.read_current(self.project)
+        notes = memory_version_service.read_user_notes(self.project)
 
         sys_prompt = load_prompt("augment.txt") or DEFAULT_AUGMENT_SYS
         user = (
@@ -354,19 +407,11 @@ class MemoryAgent(AgentBase):
         updated = raw.strip()
         if not updated.startswith("#"):
             updated = f"# {self.project} — 系统索引\n\n" + updated
-        md_path.write_text(updated + "\n", encoding="utf-8")
-
         prompt_txt = _build_prompt(self.project, updated)
-        _memory_prompt_path(self.project).write_text(prompt_txt, encoding="utf-8")
-
-        # append audit entry under per_doc/ for traceability
-        audit_dir = _per_doc_dir(self.project)
-        ts = utc_compact()
-        (audit_dir / f"augment_{ts}.md").write_text(
-            f"# 补充记忆 · {utc_iso_z()}\n\n"
-            f"{('> ' + note) if note else ''}\n\n"
-            f"## 用户提供\n\n{info}\n",
-            encoding="utf-8",
+        entry = f"### {utc_iso_z()} {note}\n\n{info}"
+        self._publish_summary(
+            updated + "\n", prompt_txt, "ai_augment", note or "用户补充信息融合", revision,
+            notes="\n\n".join(filter(None, (notes, entry))),
         )
 
         return {
@@ -383,90 +428,62 @@ class MemoryAgent(AgentBase):
 # helpers
 # ---------------------------------------------------------------------
 
-def _source_key(abs_path: str) -> str:
-    """Stable, display-friendly source key for a local file."""
-    p = Path(abs_path)
-    # use filename; if collisions exist, append short hash of parent dir
-    return p.name
+def _document_id(path: str) -> str:
+    normalized = path if folders_store.is_virtual_path(path) else os.path.normcase(str(Path(path).resolve()))
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
-def _sample_text(text: str, limit: int = 6000) -> str:
-    text = re.sub(r"\n{3,}", "\n\n", text).strip()
-    if len(text) <= limit:
-        return text
-    head = text[: int(limit * 0.6)]
-    tail = text[-int(limit * 0.3):]
-    return head + "\n\n...[omitted middle]...\n\n" + tail
+def _source_key(path: str) -> str:
+    return f"{Path(path).name[-145:]}@{_document_id(path)[:32]}"
+
+
+def _read_summary(project: str, path: str) -> str | None:
+    if not path:
+        return None
+    value = read_per_doc(project, Path(path).stem)
+    if value is not None:
+        return value
+    legacy = project_manager.mem_dir(project) / path
+    return legacy.read_text(encoding="utf-8") if legacy.is_file() else None
 
 
 def _summarize_doc(sf: ScannedFile, text: str, llm_cfg: LLMConfig) -> str:
     sys_prompt = load_prompt("per_doc.txt") or DEFAULT_PER_DOC
-    sampled = _sample_text(text, limit=6000)
-    user = (
-        f"文件路径: {sf.path}\n"
-        f"文件大小: {sf.size} bytes\n\n"
-        f"文档内容（可能被截断）:\n{sampled}"
-    )
-    raw = chat(
-        messages=[
-            {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": user},
-        ],
-        cfg=llm_cfg,
-        temperature=0.2,
-    )
-    header = f"# Source: `{sf.rel_path}`\n_Path: {sf.path}_\n\n"
-    return header + raw.strip() + "\n"
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    parts = []
+    for start in range(0, len(text), 6000):
+        user = f"文件: {sf.rel_path}\n字元位置: {start + 1}\n\n{text[start:start + 6000]}"
+        raw = chat(
+            messages=[{"role": "system", "content": sys_prompt}, {"role": "user", "content": user}],
+            cfg=llm_cfg, temperature=0.2,
+        )
+        parts.append(raw.strip())
+    return f"# Source: `{sf.rel_path}`\n\n" + "\n\n".join(parts) + "\n"
 
 
-def _synthesize_memory(project: str, idx: FileIndex, llm_cfg: LLMConfig,
-                     is_incremental: bool = False) -> str:
-    per_doc_dir = _per_doc_dir(project)
-    summaries: list[str] = []
-    for entry in idx.files.values():
-        sp = project_manager.mem_dir(project) / entry.summary_path
-        if sp.exists():
-            summaries.append(sp.read_text(encoding="utf-8"))
+def _synthesize_memory(project: str, summaries: list[str], llm_cfg: LLMConfig) -> str:
     if not summaries:
         return f"# {project} — 系统记忆\n\n(尚无文档可供合成)\n"
-
-    joined = "\n\n---\n\n".join(summaries)
-    if len(joined) > 30000:
-        joined = joined[:30000] + "\n\n...[context truncated]..."
-
-    prev_memory = ""
-    if is_incremental:
-        mem_path = project_manager.mem_dir(project) / "memory.md"
-        if mem_path.exists():
-            prev = mem_path.read_text(encoding="utf-8")
-            if len(prev) > 6000:
-                prev = prev[:6000] + "\n\n...[previous index truncated]..."
-            prev_memory = (
-                "\n\n===== 上一版 memory.md（增量构建——请保留未变更模块条目，仅更新/新增变更部分）=====\n"
-                f"{prev}\n"
-                "===== END 上一版 =====\n"
-            )
-
     sys_prompt = load_prompt("memory.txt") or DEFAULT_MEMORY_SYS
-    user = (
-        f"项目名称: {project}\n"
-        f"以下是 {len(summaries)} 份逐文档结构化摘要，请合成为一份压缩后的系统理解 memory.md。\n"
-        f"{prev_memory}\n"
-        f"{joined}"
-    )
-    raw = chat(
-        messages=[
-            {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": user},
-        ],
-        cfg=llm_cfg,
-        temperature=0.1,
-    )
-    # ensure leading title
-    md = raw.strip()
-    if not md.startswith("#"):
-        md = f"# {project} — 系统记忆\n\n" + md
-    return md + "\n"
+
+    def merge(text: str) -> str:
+        return chat(
+            messages=[
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": f"项目名称: {project}\n请合并这些资料摘要用于导航。\n\n{text}"},
+            ],
+            cfg=llm_cfg, temperature=0.1,
+        ).strip()
+
+    combined = "\n\n---\n\n".join(summaries)
+    for _ in range(5):
+        if len(combined) <= 30000:
+            md = merge(combined)
+            if not md.startswith("#"):
+                md = f"# {project} — 系统记忆\n\n" + md
+            return md + "\n"
+        combined = "\n\n".join(merge(combined[i:i + 30000]) for i in range(0, len(combined), 30000))
+    raise RuntimeError("项目摘要超过合成限制，原有构建仍可使用")
 
 
 def _build_prompt(project: str, memory_md: str) -> str:

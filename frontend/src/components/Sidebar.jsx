@@ -1,115 +1,45 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { NavLink } from 'react-router-dom';
+import { Archive, BookOpen, Bug, ChartNoAxesColumnIncreasing, CirclePlay, Code2, Files, Folder, GitBranch, House, Image, Layers, ListChecks, MessageSquare, MonitorCheck, Settings2, Sparkles, TriangleAlert, Workflow, X } from 'lucide-react';
 import { api } from '../api.js';
-import { useProject } from '../store.js';
+import { useApp } from '../context/AppContext.jsx';
 
-const BASE_TABS = [
-  { id: 'projects', label: '项目管理', icon: 'dashboard' },
-  { id: 'folders',  label: '目录管理', icon: 'folder_open' },
-  { id: 'memory',   label: '记忆面板', icon: 'psychology' },
-  { id: 'chat',     label: 'AI 对话', icon: 'forum' },
-  { id: 'results',  label: 'AI 用例库', icon: 'table_chart' },
-];
+const knowledge = [['folders', '目录管理', Files], ['memory', '记忆面板', Layers], ['chat', 'AI 对话', MessageSquare], ['results', 'AI 用例库', BookOpen]];
+const test = [['atp/web-cases', 'WebUI 用例', MonitorCheck], ['atp/api-cases', 'API 用例', Code2], ['atp/scenarios', '场景', Workflow], ['atp/debug', '用例调试', ListChecks], ['atp/executions', '执行管理', CirclePlay]];
+const quality = [['atp/reports', '报告中心', ChartNoAxesColumnIncreasing], ['atp/bugs', 'Bug 管理', Bug], ['atp/baselines', '视觉基线', Image], ['atp/regression', '回归推荐', GitBranch], ['atp/assets', '资产库', Archive]];
 
-const CASEGEN_TAB  = { id: 'casegen',   label: '用例流水线', icon: 'account_tree' };
-const CONFLICT_TAB = { id: 'conflicts', label: '冲突检测',   icon: 'report_problem' };
-const SETTINGS_TAB = { id: 'settings',  label: '设置',       icon: 'settings' };
+export function Wordmark() {
+  return <span className="aurora-wordmark">
+    <span className="aurora-mark" aria-hidden="true"><svg width="23" height="23" viewBox="0 0 24 24" fill="none"><path d="M14.7 7.3a6.3 6.3 0 1 0 0 9.4" stroke="white" strokeWidth="2.7" strokeLinecap="round"/><circle cx="18.9" cy="12" r="1.9" fill="#cde7ff"/></svg></span>
+    <strong>CaseMindPilot</strong>
+  </span>;
+}
 
-export default function Sidebar() {
-  const [project] = useProject();
-  const [flash, setFlash] = useState(false);
+export default function Sidebar({ onDismiss }) {
+  const { featureFlags } = useApp();
+  const [knowledgeFlags, setKnowledgeFlags] = useState({});
 
   useEffect(() => {
-    if (project) {
-      setFlash(true);
-      const t = setTimeout(() => setFlash(false), 600);
-      return () => clearTimeout(t);
-    }
-  }, [project]);
-
-  const [pipelineOn, setPipelineOn] = useState(false);
-  const [conflictOn, setConflictOn] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    const load = () => api.getFeatures()
-      .then(f => {
-        if (cancelled) return;
-        setPipelineOn(!!f.enable_case_gen_pipeline);
-        setConflictOn(!!f.enable_conflict_detection);
-      })
-      .catch(() => {});
+    let active = true;
+    const load = () => api.getFeatures().then(flags => { if (active) setKnowledgeFlags(flags); }).catch(() => {});
     load();
     window.addEventListener('casemind:features', load);
-    return () => {
-      cancelled = true;
-      window.removeEventListener('casemind:features', load);
-    };
+    return () => { active = false; window.removeEventListener('casemind:features', load); };
   }, []);
 
-  const tabs = [
-    ...BASE_TABS,
-    ...(pipelineOn ? [CASEGEN_TAB]  : []),
-    ...(conflictOn ? [CONFLICT_TAB] : []),
-    SETTINGS_TAB,
-  ];
-
-  return (
-    <aside className="sidebar">
-      <div className="brand">
-        <div className="brand-icon">∞</div>
-        <div>
-          <div className="brand-title">CASEMIND</div>
-          <div className="brand-sub">智能用例平台</div>
-        </div>
-      </div>
-
-      <nav>
-        {tabs.map(t => (
-          <NavLink
-            key={t.id}
-            to={`/${t.id}`}
-            className={({ isActive }) => isActive ? 'active' : ''}
-          >
-            <span className="mi">{t.icon}</span>
-            <span>{t.label}</span>
-          </NavLink>
-        ))}
-      </nav>
-
-      <div className="proj-slot">
-        {project && (
-          <div style={{
-            padding: '12px 14px', marginBottom: 10, fontSize: 11, color: '#948e9c',
-            transition: 'all 0.4s cubic-bezier(0.16,1,0.3,1)',
-            background: flash ? 'rgba(154,124,255,0.25)' : 'transparent',
-            borderRadius: 10,
-            border: flash ? '1px solid rgba(207,188,255,0.4)' : '1px solid transparent',
-            boxShadow: flash ? '0 0 20px rgba(207,188,255,0.2)' : 'none',
-          }}>
-            <div style={{
-              fontFamily: '"Space Grotesk", monospace', letterSpacing: '0.14em',
-              textTransform: 'uppercase', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6,
-            }}>
-              <span className="mi" style={{
-                fontSize: 12, color: flash ? '#cfbcff' : '#948e9c',
-                transition: 'color 0.4s',
-              }}>radio_button_checked</span>
-              当前项目
-            </div>
-            <div style={{
-              color: flash ? '#e0d2ff' : '#e6e0e9', fontSize: 14, fontWeight: 700,
-              transition: 'color 0.4s',
-            }}>{project}</div>
-          </div>
-        )}
-        <div className="user-card">
-          <div className="avatar">C</div>
-          <div style={{ minWidth: 0 }}>
-            <div className="name">CaseMind</div>
-            <div className="role">LOCAL</div>
-          </div>
-        </div>
-      </div>
-    </aside>
-  );
+  const item = ([path, label, Icon]) => <NavLink className="aurora-nav-link" key={path} to={`/${path}`} onClick={onDismiss}><Icon size={18} strokeWidth={1.75} aria-hidden="true" /><span>{label}</span></NavLink>;
+  const group = (label, items) => <div className="aurora-nav-group"><div className="aurora-nav-label">{label}</div>{items.map(item)}</div>;
+  const atp = featureFlags.enable_aitestpilot;
+  return <aside className="aurora-sidebar">
+    <div className="aurora-brand-row">
+      <NavLink to="/projects" onClick={onDismiss} className="aurora-brand-link"><Wordmark /></NavLink>
+      {onDismiss && <button type="button" className="icon-btn" aria-label="关闭导航" onClick={onDismiss} data-dialog-focus><X size={18} /></button>}
+    </div>
+    <nav className="aurora-nav-scroll" aria-label="工作区导航">
+      {group('工作区', [...(atp ? [['atp/dashboard', '工作台', House]] : []), ['projects', '项目管理', Folder]])}
+      {group('需求与知识', [...knowledge, ...(knowledgeFlags.enable_case_gen_pipeline ? [['casegen', '用例流水线', Workflow]] : []), ...(knowledgeFlags.enable_conflict_detection ? [['conflicts', '冲突检测', TriangleAlert]] : [])])}
+      {atp && <>{group('自动化测试', test)}{group('结果与质量', quality)}<div className="aurora-nav-assistant">{item(['atp/chat', '测试助手', Sparkles])}</div></>}
+    </nav>
+    <nav className="aurora-nav-footer" aria-label="设置">{item(['settings', '系统设置', Settings2])}</nav>
+  </aside>;
 }

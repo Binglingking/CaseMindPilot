@@ -26,6 +26,7 @@ class KPSource(BaseModel):
     file: str                      # 源文件名（= VectorStore 里的 source 键）
     chunk_id: str                  # 指向具体 chunk（StoredChunk.id），UI 回跳依据
     section: Optional[str] = None  # 章节号或标题（尽力抽取，抽不到为 None）
+    evidence: str = ""
 
 
 class KnowledgePoint(BaseModel):
@@ -52,6 +53,7 @@ class KPExtractItem(BaseModel):
     module: str
     aliases: list[str] = Field(default_factory=list, max_length=5)
     section: Optional[str] = None
+    evidence: str = Field("", max_length=500)
     confidence: float = 0.9
 
 

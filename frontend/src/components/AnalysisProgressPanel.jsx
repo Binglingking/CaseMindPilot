@@ -4,16 +4,16 @@ export default function AnalysisProgressPanel({ progress, onPause, onResume, onC
   if (!progress) return null;
 
   return (
-    <div className="card" style={{ padding: 16, marginBottom: 12, background: 'rgba(127,217,168,0.05)' }}>
+    <div className="card" style={{ padding: 16, marginBottom: 12, background: 'rgba(var(--c-ok-rgb),0.05)' }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span className="mi" style={{ color: '#cfbcff', fontSize: 20 }}>analytics</span>
+          <span className="mi" style={{ color: 'var(--c-primary)', fontSize: 20 }}>analytics</span>
           <div>
             <div style={{ fontWeight: 600, fontSize: 14 }}>{progress.stage_name || '分析中...'}</div>
             <div className="muted" style={{ fontSize: 12 }}>
               {progress.message}
               {progress.status === 'running' && (
-                <span style={{ marginLeft: 8, color: '#7fd9a8' }}>{'●'} 后台运行中</span>
+                <span style={{ marginLeft: 8, color: 'var(--c-ok)' }}>{'●'} 后台运行中</span>
               )}
               {progress.status === 'paused' && (
                 <span style={{ marginLeft: 8, color: '#ffc107' }}>{'●'} 已暂停</span>
@@ -41,12 +41,12 @@ export default function AnalysisProgressPanel({ progress, onPause, onResume, onC
         </div>
       </div>
 
-      <div style={{ background: '#2a2830', borderRadius: 4, height: 8, overflow: 'hidden', marginBottom: 8 }}>
+      <div style={{ background: 'var(--c-border)', borderRadius: 4, height: 8, overflow: 'hidden', marginBottom: 8 }}>
         <div
           style={{
             width: `${progress.progress_percent || 0}%`,
             height: '100%',
-            background: 'linear-gradient(90deg, #7fd9a8, #cfbcff)',
+            background: 'linear-gradient(90deg, var(--c-ok), var(--c-primary))',
             transition: 'width 0.3s ease',
           }}
         />

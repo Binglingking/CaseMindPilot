@@ -1,5 +1,4 @@
-const API_BASE = '/api';
-
+import { API_BASE } from './config.js';
 import { getProjectKey } from './store.js';
 
 // API Key 简单编码（Base64），防止明文抓包
@@ -100,10 +99,10 @@ const q = (obj) => new URLSearchParams(obj).toString();
 export const api = {
   // projects
   listProjects: () => req('/projects'),
-  createProject: (name, owner = null, password = null) => req('/projects', {
+  createProject: (name, owner = null, password = null, baseUrl = '') => req('/projects', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, owner, password }),
+    body: JSON.stringify({ name, owner, password, base_url: baseUrl }),
   }),
   stats: (name) => req(`/projects/${encodeURIComponent(name)}/stats`),
   deleteProject: (name) => req('/projects', {
@@ -111,6 +110,8 @@ export const api = {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name }),
   }),
+  // M1-1：删除前查询该项目在 ATP 侧的数据量（二次确认弹窗高亮提示）
+  projectAtpData: (name) => req(`/projects/${encodeURIComponent(name)}/atp-data`),
   unlockProject: (name, password) => req(`/projects/${encodeURIComponent(name)}/unlock`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -179,14 +180,21 @@ export const api = {
   }, project),
 
   // query
-  query: (project, question, mode, llm, top_k = null, history = null, mentions = null, images = null) => req('/query', {
+  query: (project, question, mode, llm, top_k = null, history = null, mentions = null, images = null, taskId = null) => req('/query', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ project, question, mode, top_k, llm, history, mentions, images }),
+    body: JSON.stringify({ project, question, mode, top_k, llm, history, mentions, images, task_id: taskId }),
   }, project),
 
+  // 任务中心聚合（bug单#22）：project 缺省 = 全部项目
+  tasks: (project = null) =>
+    req(project ? `/tasks?${q({ project })}` : '/tasks', {}, project),
+
+  // 一键清理历史任务（bug单#26）：后端清空注册器非运行中任务
+  clearTasks: () => req('/tasks/clear', { method: 'POST' }),
+
   // query stream (SSE)
-  queryStream: (project, question, mode, llm, top_k, history, mentions, images, callbacks) => {
+  queryStream: (project, question, mode, llm, top_k, history, mentions, images, callbacks, taskId = null) => {
     // callbacks: { onThinking, onAnswer, onDone, onError }
     const controller = new AbortController();
 
@@ -195,7 +203,7 @@ export const api = {
         const resp = await fetch(`${API_BASE}/query/stream`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ project, question, mode, top_k, llm, history, mentions, images }),
+          body: JSON.stringify({ project, question, mode, top_k, llm, history, mentions, images, task_id: taskId }),
           signal: controller.signal,
         });
 
@@ -240,6 +248,9 @@ export const api = {
               callbacks.onThinking?.(data);
             } else if (eventType === 'answer') {
               callbacks.onAnswer?.(data);
+            } else if (eventType === 'notice') {
+              // bug单#29：过程提示（已自动切换图片识别模型）
+              callbacks.onNotice?.(data);
             } else if (eventType === 'done') {
               try {
                 callbacks.onDone?.(JSON.parse(data));
@@ -279,10 +290,10 @@ export const api = {
   }, project),
 
   // augment memory with user-supplied info
-  augmentMemory: (project, info, llm, note = '') => req('/memory/augment', {
+  augmentMemory: (project, info, llm, note = '', taskId = null) => req('/memory/augment', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ project, info, note, llm }),
+    body: JSON.stringify({ project, info, note, llm, task_id: taskId }),
   }, project),
 
   // memory versions
@@ -431,6 +442,22 @@ export const api = {
     body: JSON.stringify(partial),
   }),
 
+  // ---- LLM 模型列表（全量更新） ------------------------------------------
+  getLlmModels: () => req('/settings/llm-models'),
+  updateLlmModels: (models) => req('/settings/llm-models', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ models }),
+  }),
+
+  // ---- 图片识别模型（视觉兜底，bug单#29） ----------------------------------
+  getImageModel: () => req('/settings/image-model'),
+  updateImageModel: (model) => req('/settings/image-model', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model }),
+  }),
+
   // ---- 飞书集成（项目级） -------------------------------------------------
   feishuGetConfig: (project) =>
     req(`/feishu/config?${q({ project })}`, {}, project),
@@ -552,13 +579,18 @@ export const api = {
     const blob = await blobReq(`/outputs/download?${q({ project, kind, filename })}`, {}, project);
     saveBlob(blob, downloadName || filename);
   },
-  exportOutputExcel: async (project, kind, filename) => {
+  // Markdown 思维导图 → .xmind 直接下载（bug单#15）
+  downloadXmind: async (project, filename, downloadName = null) => {
+    const blob = await blobReq(`/outputs/download-xmind?${q({ project, filename })}`, {}, project);
+    saveBlob(blob, downloadName || filename.replace(/\.(md|markdown|txt)$/i, '.xmind'));
+  },
+  exportOutputExcel: async (project, kind, filename, downloadName = null) => {
     const blob = await blobReq('/outputs/export-excel', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ project, kind, filename }),
     }, project);
-    saveBlob(blob, filename.replace(/\.[^.]+$/, '.xlsx'));
+    saveBlob(blob, downloadName || filename.replace(/\.[^.]+$/, '.xlsx'));
   },
   renameOutput: (project, kind, old_name, new_name) => req('/outputs/rename', {
     method: 'PUT',
@@ -570,19 +602,53 @@ export const api = {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ project, kind, filename }),
   }, project),
+  // 在线编辑结果另存为新文件（bug单#16）：原文件不变
+  saveOutputAs: (project, kind, sourceName, newName, payload) => req('/outputs/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      project, kind,
+      source_name: sourceName, new_name: newName,
+      cases: payload.cases ?? null,
+      document: payload.document ?? null,
+      markdown: payload.markdown ?? null,
+      title: payload.title ?? null,
+    }),
+  }, project),
 
   // ---- batch generation (split → confirm → run → download) ----------------
-  batchSplit: (project, question, kind, llm, { mentions = null, images = null, target_cases_per_unit = 50 } = {}) =>
+  batchSplit: (project, question, kind, llm, { mentions = null, images = null, target_cases_per_unit = 50, outline = '' } = {}) =>
     req('/batch/split', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ project, question, kind, llm, mentions, images, target_cases_per_unit }),
+      body: JSON.stringify({ project, question, kind, llm, mentions, images, target_cases_per_unit, outline }),
     }, project),
-  batchStart: (project, question, kind, units, llm, { mentions = null, images = null, max_parallel = 1 } = {}) =>
+  // 需求大纲（bug单#9.1，仅 xmind）：AI 出大纲 → 人工确认
+  batchReqOutline: (project, question, kind, llm, { mentions = null, images = null, taskId = null } = {}) =>
+    req('/batch/req-outline', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project, question, kind, llm, mentions, images, task_id: taskId }),
+    }, project),
+  // 模块评审（bug单#9.1/9.2）：对拆分草稿评审
+  batchReviewUnits: (project, question, kind, units, llm, { mentions = null, outline = '', extra_notes = '', taskId = null } = {}) =>
+    req('/batch/review-units', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project, question, kind, units, llm, mentions, outline, extra_notes, task_id: taskId }),
+    }, project),
+  // 重新优化模块（bug单#9）：按评审意见重新拆分，返回与 split 同构的草稿
+  batchOptimizeUnits: (project, question, kind, units, llm, { mentions = null, outline = '', review = '', target_cases_per_unit = 50, taskId = null } = {}) =>
+    req('/batch/optimize-units', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project, question, kind, units, llm, mentions, outline, review, target_cases_per_unit, task_id: taskId }),
+    }, project),
+  batchStart: (project, question, kind, units, llm, { mentions = null, images = null, max_parallel = 1, outline = '', review = null } = {}) =>
     req('/batch/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ project, question, kind, units, llm, mentions, images, max_parallel }),
+      body: JSON.stringify({ project, question, kind, units, llm, mentions, images, max_parallel, outline, review }),
     }, project),
   batchList: (project, kind = null) => {
     const params = { project };
@@ -671,4 +737,18 @@ export const api = {
 
     return controller;
   },
+
+  // ---- 用例评审（bug单#12，两段式：analyze → 用户确认 → apply）----------
+  caseReviewAnalyze: (project, question, llm, { mentions = null, taskId = null } = {}) =>
+    req('/case-review/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project, question, llm, mentions, task_id: taskId }),
+    }, project),
+  caseReviewApply: (project, items, llm, { title = '用例评审优化', taskId = null } = {}) =>
+    req('/case-review/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project, title, items, llm, task_id: taskId }),
+    }, project),
 };

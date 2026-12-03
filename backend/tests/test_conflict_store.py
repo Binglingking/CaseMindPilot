@@ -60,16 +60,15 @@ def test_save_is_atomic(tmp_settings):
     assert not list(d.glob("conflicts.json.tmp"))
 
 
-def test_load_skips_broken_records(tmp_settings):
-    """数据文件里混入坏记录时逐条尝试，不应整块丢失。"""
+def test_load_ignores_legacy_json_after_database_cutover(tmp_settings):
+    """运行时不再读取旧 JSON。"""
     p = conflict_store._path(PROJECT)
     p.parent.mkdir(parents=True, exist_ok=True)
     good = _cf("cf_demo_0001").model_dump()
     bad = {"conflict_id": "broken"}  # 缺必需字段
     p.write_text(json.dumps([good, bad], ensure_ascii=False), encoding="utf-8")
     loaded = conflict_store.load_all(PROJECT)
-    assert len(loaded) == 1
-    assert loaded[0].conflict_id == "cf_demo_0001"
+    assert loaded == []
 
 
 # ---- upsert / delete -------------------------------------------------------

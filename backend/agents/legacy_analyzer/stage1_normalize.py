@@ -33,6 +33,7 @@ def _to_case_unit(c: LegacyCase) -> NormalizedCaseUnit:
         file_id=c.case_id.split("_")[1] if c.case_id.startswith("LC_") else "",
         source_file=c.source_file,
         source_row=c.source_row,
+        source_sheet=c.source_sheet,
         suite=(c.suite or "").strip(),
         module=(c.module or "").strip(),
         sub_item_base=(c.sub_item_base or "").strip(),

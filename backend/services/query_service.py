@@ -26,10 +26,9 @@ def _resolve_all_mentions(project: str, mentions: list[dict]) -> list[dict]:
         elif mtype == "doc":
             path = m.get("path", "")
             try:
-                from backend.core.parser import parse_file
-                p = Path(path)
-                content = parse_file(p) if p.exists() else ""
-            except Exception:
+                from backend.services.folder_service import read_requirement_document
+                content = read_requirement_document(project, path)
+            except (OSError, ValueError):
                 content = ""
             truncated = len(content) > MAX_CONTENT_CHARS
             blocks.append({

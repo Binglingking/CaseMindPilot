@@ -1,44 +1,5 @@
 import React, { useMemo, useState, useCallback } from 'react';
-
-// Parse markdown with # / ## / ### / - list indentation into a tree.
-function parseMarkdown(md) {
-  const root = { name: 'Root', children: [], path: 'root' };
-  const stack = [{ level: 0, node: root }];
-  const lines = (md || '').split(/\r?\n/);
-  let seq = 0;
-  for (const raw of lines) {
-    const line = raw.replace(/\s+$/, '');
-    if (!line.trim()) continue;
-    let level = 0, name = '';
-    const h = line.match(/^(#{1,6})\s+(.*)$/);
-    if (h) {
-      level = h[1].length;
-      name = h[2].trim();
-    } else {
-      const b = line.match(/^(\s*)[-*]\s+(.*)$/);
-      if (!b) continue;
-      const indent = b[1].replace(/\t/g, '  ').length;
-      level = 6 + Math.floor(indent / 2) + 1;
-      name = b[2].trim();
-    }
-    if (!name) continue;
-    while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
-    const parent = stack[stack.length - 1]?.node || root;
-    const path = `${parent.path}/${seq++}`;
-    const node = { name, children: [], path };
-    parent.children.push(node);
-    stack.push({ level, node });
-  }
-  return root.children.length === 1 ? root.children[0] : root;
-}
-
-function collectPaths(node, out = []) {
-  if (node.children && node.children.length > 0) {
-    out.push(node.path);
-    node.children.forEach(c => collectPaths(c, out));
-  }
-  return out;
-}
+import { parseMarkdown, collectPaths } from '../utils/xmindTree.js';
 
 function Node({ node, depth, expanded, toggle }) {
   const hasChildren = node.children && node.children.length > 0;
@@ -51,15 +12,15 @@ function Node({ node, depth, expanded, toggle }) {
         onClick={() => hasChildren && toggle(node.path)}
       >
         {hasChildren ? (
-          <span className="mi" style={{ fontSize: 14, color: '#cfbcff', transition: 'transform 160ms ease', transform: open ? 'rotate(0deg)' : 'rotate(-90deg)' }}>
+          <span className="mi" style={{ fontSize: 14, color: 'var(--c-primary)', transition: 'transform 160ms ease', transform: open ? 'rotate(0deg)' : 'rotate(-90deg)' }}>
             expand_more
           </span>
         ) : (
-          <span className="mi" style={{ fontSize: 8, color: '#6b6772', marginRight: 2 }}>circle</span>
+          <span className="mi" style={{ fontSize: 8, color: 'var(--c-placeholder)', marginRight: 2 }}>circle</span>
         )}
         <span style={{
           fontWeight: depth <= 1 ? 600 : 500,
-          color: depth === 0 ? '#e6e0e9' : depth === 1 ? '#e0d2ff' : '#d8d3de',
+          color: depth === 0 ? 'var(--c-text)' : depth === 1 ? 'var(--c-primary-bright)' : 'var(--c-text-2)',
         }}>{node.name}</span>
         {hasChildren && <span className="muted mono" style={{ fontSize: 11, marginLeft: 4 }}>({node.children.length})</span>}
       </span>
@@ -111,7 +72,7 @@ export default function XMindTree({ markdown }) {
         <ul><Node node={tree} depth={0} expanded={expanded} toggle={toggle} /></ul>
       </div>
       <details style={{ marginTop: 16 }}>
-        <summary style={{ cursor: 'pointer', color: '#b5afbd', fontSize: 13 }}>原始 Markdown（可复制导入 XMind）</summary>
+        <summary style={{ cursor: 'pointer', color: 'var(--c-text-3)', fontSize: 13 }}>原始 Markdown（可复制导入 XMind）</summary>
         <pre className="code" style={{ marginTop: 8 }}>{markdown}</pre>
       </details>
     </div>

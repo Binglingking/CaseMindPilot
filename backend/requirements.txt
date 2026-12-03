@@ -1,4 +1,4 @@
-fastapi==0.110.0
+﻿fastapi==0.110.0
 openpyxl==3.1.2
 pandas==2.2.1
 uvicorn[standard]==0.29.0
@@ -15,6 +15,34 @@ rank-bm25==0.2.2
 jieba==0.42.1
 # ---- PDF 报告生成 ----
 fpdf2==2.7.9
+# ---- 数据库层（M1：SQLite + SQLAlchemy + Alembic）----
+# 业务条目从 memory/<project>/*.json 迁到 memory/casemind.db。
+# 文本（memory.md / per_doc/*.md）和二进制（FAISS / xlsx / xmind）仍走文件系统。
+SQLAlchemy==2.0.36
+alembic==1.13.3
 # Optional: FAISS accelerator. If install fails on your Python/Windows,
 # just skip it — VectorStore auto-falls-back to a NumPy cosine index.
 # pip install faiss-cpu==1.8.0
+
+# ---- CaseMindPilot 异步 DB & ATP 依赖 ----
+aiosqlite==0.20.0
+PyYAML==6.0.2
+Pillow==11.0.0
+# playwright==1.49.1  # K8s 部署剔除（镜像内无浏览器，Full 模式用例会显式 SKIPPED）
+# 本地开发必须安装（真实浏览器执行依赖）：pip install playwright && playwright install chromium
+
+# ---- P2 Redis 缓存（features / 鉴权 / embedding / LLM 结果）----
+# hiredis 是 C 加速的 parser，比纯 Python 快 5-10x；K8s 场景值得装
+redis[hiredis]==5.0.8
+# 结构化 JSON 日志（K8s stdout 收集用）
+python-json-logger==2.0.7
+
+# ---- P3 MySQL 驱动 ----
+# 同步引擎用 pymysql（纯 Python，兼容性最好）
+pymysql==1.1.1
+# MySQL 8 caching_sha2_password 需要
+cryptography==43.0.1
+# 异步引擎用 asyncmy（Cython 加速，比 aiomysql 快 30%）
+# Windows 本地开发可能 DLL 加载失败，engine.py 会自动降级 aiomysql
+asyncmy==0.2.9
+aiomysql==0.2.0

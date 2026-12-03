@@ -3,9 +3,7 @@
 流程（增量友好）：
   1. 载入项目全部 KP，过滤掉 orphan 与低噪类型（api_spec / data_field）。
   2. 按 `module` 分桶（冲突大概率在同模块）；空/未分类 KP 归入 "_none_" 桶单独处理。
-  3. 桶内用向量余弦相似度做候选配对：sim ∈ [sim_low, sim_high)。
-     - sim_low 太低会冲淡候选（无关配对），默认 0.75。
-     - sim_high 过滤"其实是复述"（近乎一字不差），默认 0.99。
+  3. 按模块或共同别名找候选，使用余弦相似度缩小范围，排除相同文本。
   4. 去掉已在 conflict_store 里记录过的 (a,b) 对，避免重复建档。
   5. 把候选对喂给 LLM 批量裁判（单次请求多对），严格 JSON 输出。
   6. is_conflict=True 的对，生成 ConflictPair 并 upsert。
@@ -14,12 +12,9 @@ feature flag 检查留给上层（routes_conflict / conflict_service），本 Ag
 """
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import dataclass
 from typing import Optional
-
-import numpy as np
 
 from backend.agents.base import load_prompt
 from backend.core import conflict_store
@@ -37,11 +32,11 @@ from backend.schemas.knowledge_point import KnowledgePoint
 
 logger = logging.getLogger(__name__)
 
-DETECTOR_VERSION = "v1"
+DETECTOR_VERSION = "v2"
 
 # 进入候选相似度的区间
 SIM_LOW_DEFAULT = 0.75
-SIM_HIGH_DEFAULT = 0.99
+SIM_HIGH_DEFAULT = 1.0
 
 # LLM 一次最多判多少对（控制 token 预算）
 JUDGE_BATCH = 12
@@ -54,10 +49,10 @@ ELIGIBLE_TYPES = {
 
 
 DEFAULT_JUDGE_SYS = (
-    "你是资深需求评审员。用户会给你若干 <A,B> 知识点对，每对来自同一项目的不同文档片段。"
+    "你是资深需求评审员。用户会给你若干 <A,B> 知识点对，来源可能相同。"
     "请逐一判断它们是否在描述同一事物时相互冲突（数值/枚举/规则/流程/验收标准）。"
     "注意：语义等价或互补都不算冲突；仅当 A 与 B 同时成立会导致测试结论冲突时，才判冲突。"
-    "严格按 JSON 返回 {\"items\":[{...}, ...]}，顺序与输入对的顺序一一对应。"
+    "严格按 JSON 返回 {\"items\":[{...}, ...]}，每项必须原样回传对应 pair_id。"
 )
 
 
@@ -71,6 +66,7 @@ class DetectStats:
     judged_pairs: int = 0
     new_conflicts: int = 0
     skipped_existing: int = 0
+    unjudged_pairs: int = 0
 
 
 @dataclass
@@ -88,6 +84,15 @@ def _now_iso() -> str:
 
 def _filter_kps(kps: list[KnowledgePoint]) -> list[KnowledgePoint]:
     return [kp for kp in kps if not kp.orphan and kp.type in ELIGIBLE_TYPES]
+
+
+def matches_current(conflict: ConflictPair, active: dict[str, KnowledgePoint]) -> bool:
+    points = [active.get(kp_id) for kp_id in conflict.kp_ids]
+    if any(point is None or point.orphan for point in points):
+        return False
+    if conflict.kp_contents and conflict.kp_contents != [point.content for point in points]:
+        return False
+    return not conflict.kp_versions or conflict.kp_versions == [point.doc_version for point in points]
 
 
 def _group_by_module(kps: list[KnowledgePoint]) -> dict[str, list[KnowledgePoint]]:
@@ -115,11 +120,10 @@ def _pairs_from_bucket(
     for i in range(n):
         for j in range(i + 1, n):
             s = float(sims[i, j])
-            if s < sim_low or s >= sim_high:
+            if s < sim_low or (sim_high < 1.0 and s >= sim_high):
                 continue
             a, b = bucket[i], bucket[j]
-            # 同一 chunk 里的两条 KP 相似度高是正常现象（拆分不当），也排除
-            if a.source.chunk_id == b.source.chunk_id:
+            if " ".join(a.content.split()).casefold() == " ".join(b.content.split()).casefold():
                 continue
             key = conflict_store.pair_key(a.kp_id, b.kp_id)
             if key in existing_keys:
@@ -134,14 +138,14 @@ def _format_judge_prompt(cands: list[_Candidate]) -> str:
     lines = ["请逐对判断是否冲突，items 长度必须等于输入对数。\n\n候选对列表："]
     for i, c in enumerate(cands):
         lines.append(
-            f"\n--- 第 {i+1} 对 ---\n"
+            f"\n--- 第 {i+1} 对 --- pair_id=P{i+1}\n"
             f"A. kp_id={c.a.kp_id}  module={c.a.module}  type={c.a.type}\n"
-            f"   来源={c.a.source.file}  内容: {c.a.content}\n"
+            f"   来源={c.a.source.file}  版本={c.a.doc_version}  内容: {c.a.content}\n"
             f"B. kp_id={c.b.kp_id}  module={c.b.module}  type={c.b.type}\n"
-            f"   来源={c.b.source.file}  内容: {c.b.content}\n"
+            f"   来源={c.b.source.file}  版本={c.b.doc_version}  内容: {c.b.content}\n"
         )
     lines.append(
-        '\n请返回 JSON：{"items":[{"is_conflict":true/false,'
+        '\n请返回 JSON：{"items":[{"pair_id":"P1","is_conflict":true/false,'
         '"type":"numeric|enum|rule|flow|acceptance|other",'
         '"severity":"high|medium|low","description":"一句话诊断","evidence":"关键片段"}, ...]}'
     )
@@ -192,17 +196,27 @@ class ConflictDetector:
         if len(kps) < 2:
             return [], stats
 
-        existing_keys = conflict_store.existing_pair_keys(self.project)
+        current_points = {kp.kp_id: kp for kp in kps_all}
+        existing_keys = {conflict_store.pair_key(*record.kp_ids) for record in conflict_store.load_all(self.project)
+                         if matches_current(record, current_points)}
 
         # --- 候选对 ---
         candidates: list[_Candidate] = []
-        for mod, bucket in _group_by_module(kps).items():
+        buckets = list(_group_by_module(kps).values())
+        alias_buckets: dict[str, list[KnowledgePoint]] = {}
+        for kp in kps:
+            for alias in {value.strip().casefold() for value in kp.aliases if len(value.strip()) >= 2}:
+                alias_buckets.setdefault(alias, []).append(kp)
+        buckets.extend(bucket for bucket in alias_buckets.values() if len({kp.module for kp in bucket}) > 1)
+        seen = set(existing_keys)
+        for bucket in buckets:
             cands = _pairs_from_bucket(
                 bucket,
                 sim_low=sim_low, sim_high=sim_high,
-                existing_keys=existing_keys,
+                existing_keys=seen,
             )
             candidates.extend(cands)
+            seen.update(conflict_store.pair_key(candidate.a.kp_id, candidate.b.kp_id) for candidate in cands)
         stats.candidate_pairs = len(candidates)
         if not candidates:
             return [], stats
@@ -235,9 +249,18 @@ class ConflictDetector:
                 logger.warning("conflict judge schema invalid: %s", e.validation_error)
                 continue
 
-            # items 长度期望与 batch 对齐，但 LLM 偶尔不守规——按 min 截取
-            stats.judged_pairs += min(len(parsed.items), len(batch))
-            for cand, item in zip(batch, parsed.items):
+            by_pair = {}
+            duplicate_ids = set()
+            for item in parsed.items:
+                if item.pair_id in by_pair:
+                    duplicate_ids.add(item.pair_id)
+                by_pair[item.pair_id] = item
+            for pos, cand in enumerate(batch, 1):
+                pair_id = f"P{pos}"
+                item = by_pair.get(pair_id)
+                if item is None or pair_id in duplicate_ids:
+                    continue
+                stats.judged_pairs += 1
                 if not item.is_conflict:
                     continue
                 cid = conflict_store.next_conflict_id(self.project)
@@ -252,14 +275,17 @@ class ConflictDetector:
                     detected_at=_now_iso(),
                     detector_version=DETECTOR_VERSION,
                     kp_contents=[cand.a.content, cand.b.content],
+                    kp_versions=[cand.a.doc_version, cand.b.doc_version],
                 )
                 # 需要 kp_ids 的顺序与 kp_contents 对齐
                 ordered = conflict_store.pair_key(cand.a.kp_id, cand.b.kp_id)
                 if ordered[0] == cand.b.kp_id:
                     cp.kp_contents = [cand.b.content, cand.a.content]
+                    cp.kp_versions = [cand.b.doc_version, cand.a.doc_version]
                 conflict_store.upsert_one(self.project, cp)
                 new_conflicts.append(cp)
 
         stats.new_conflicts = len(new_conflicts)
         stats.skipped_existing = len(existing_keys)
+        stats.unjudged_pairs = len(candidates) - stats.judged_pairs
         return new_conflicts, stats

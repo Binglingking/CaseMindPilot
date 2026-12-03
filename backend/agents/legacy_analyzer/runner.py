@@ -224,22 +224,18 @@ def run(
         )
         legacy_store.save_style_profile(project, profile)
         
-        # ✅ 标记所有用例文件和XMind文件为已分析
-        analyzed_at = utc_iso_z()  # 使用顶部已导入的函数
-        
-        # 更新用例文件标记
-        for case_file in legacy_store.list_case_files(project):
-            case_file.analyzed = True
-            case_file.analyzed_at = analyzed_at
-            legacy_store.upsert_case_file(project, case_file, legacy_store.load_cases(project, case_file.file_id))
-        
-        # 更新XMind文件标记
-        for xmind_file in legacy_store.list_xmind_files(project):
-            tree = legacy_store.load_xmind_tree(project, xmind_file['file_id'])
-            if tree:
-                tree.analyzed = True
-                tree.analyzed_at = analyzed_at
-                legacy_store.upsert_xmind_tree(project, tree)
+        if not errors:
+            analyzed_at = utc_iso_z()
+            for case_file in legacy_store.list_case_files(project):
+                case_file.analyzed = True
+                case_file.analyzed_at = analyzed_at
+                legacy_store.upsert_case_file(project, case_file, legacy_store.load_cases(project, case_file.file_id))
+            for xmind_file in legacy_store.list_xmind_files(project):
+                tree = legacy_store.load_xmind_tree(project, xmind_file["file_id"])
+                if tree:
+                    tree.analyzed = True
+                    tree.analyzed_at = analyzed_at
+                    legacy_store.upsert_xmind_tree(project, tree)
 
         total_elapsed = time.time() - start_time
         logger.info(f"[Legacy Analyzer] 全部完成！总耗时 {total_elapsed:.1f}s ({total_elapsed/60:.1f}分钟)")

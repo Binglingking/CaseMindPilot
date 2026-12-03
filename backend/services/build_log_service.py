@@ -1,69 +1,56 @@
-"""Build log persistence — record each build with summary + detailed log."""
+"""Build log persistence (SQLite) — record each build with summary + detailed log."""
 from __future__ import annotations
 
-import json
-from pathlib import Path
+from sqlalchemy import delete, select, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from backend.core.project import project_manager
 from backend.core.timeutil import utc_iso_z
+from backend.db.models import BuildLog, BuildLogLine, Project, Sequence
+from backend.db.session import session_scope
+
+_BUILD_SEQUENCE = "build"
 
 
-def _builds_dir(project: str) -> Path:
-    d = project_manager.mem_dir(project) / "builds"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
-
-
-def _index_path(project: str) -> Path:
-    return _builds_dir(project) / "builds.json"
-
-
-def _load_index(project: str) -> dict:
-    p = _index_path(project)
-    if not p.exists():
-        return {"builds": [], "next_id": 1}
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        data.setdefault("builds", [])
-        data.setdefault("next_id", max([b.get("id", 0) for b in data["builds"]], default=0) + 1)
-        return data
-    except Exception:
-        return {"builds": [], "next_id": 1}
-
-
-def _save_index(project: str, data: dict) -> None:
-    _index_path(project).write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+def _ensure_project(session, project: str) -> None:
+    if session.get(Project, project) is None:
+        session.add(Project(project=project))
+        session.flush()
 
 
 def create_build_log(project: str, build_type: str = "incremental") -> int:
-    idx = _load_index(project)
-    bid = idx["next_id"]
-    entry = {
-        "id": bid,
-        "started_at": utc_iso_z(),
-        "finished_at": None,
-        "status": "running",
-        "summary": "",
-        "type": build_type,
-        "version_id": None,
-    }
-    idx["builds"].append(entry)
-    idx["next_id"] += 1
-    _save_index(project, idx)
-
-    log_file = _builds_dir(project) / f"build_{bid}.json"
-    log_file.write_text(json.dumps({"log": []}, ensure_ascii=False), encoding="utf-8")
+    with session_scope() as session:
+        _ensure_project(session, project)
+        statement = sqlite_insert(Sequence).values(
+            project=project,
+            name=_BUILD_SEQUENCE,
+            next_value=2,
+        ).on_conflict_do_update(
+            index_elements=["project", "name"],
+            set_={"next_value": Sequence.next_value + 1},
+        ).returning(Sequence.next_value)
+        next_value = session.execute(statement).scalar_one()
+        bid = next_value - 1
+        session.add(BuildLog(
+            project=project, build_id=bid, started_at=utc_iso_z(),
+            status="running", type=build_type,
+        ))
     return bid
 
 
 def append_log(project: str, build_id: int, line: str) -> None:
-    log_file = _builds_dir(project) / f"build_{build_id}.json"
-    if log_file.exists():
-        data = json.loads(log_file.read_text(encoding="utf-8"))
-        data["log"].append(line)
-        log_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    with session_scope() as session:
+        # 获取当前最大 seq
+        max_seq = session.scalar(
+            select(BuildLogLine.seq)
+            .where(BuildLogLine.project == project, BuildLogLine.build_id == build_id)
+            .order_by(BuildLogLine.seq.desc())
+            .limit(1)
+        )
+        next_seq = (max_seq or 0) + 1
+        session.add(BuildLogLine(
+            project=project, build_id=build_id, seq=next_seq,
+            logged_at=utc_iso_z(), line=line,
+        ))
 
 
 def append_log_lines(project: str, build_id: int, lines: list[str]) -> None:
@@ -72,39 +59,71 @@ def append_log_lines(project: str, build_id: int, lines: list[str]) -> None:
 
 
 def complete_build(project: str, build_id: int, summary: str, status: str = "completed") -> None:
-    idx = _load_index(project)
-    for b in idx["builds"]:
-        if b["id"] == build_id:
-            b["finished_at"] = utc_iso_z()
-            b["status"] = status
-            b["summary"] = summary
-            break
-    _save_index(project, idx)
+    with session_scope() as session:
+        session.execute(
+            update(BuildLog)
+            .where(BuildLog.project == project, BuildLog.build_id == build_id)
+            .values(finished_at=utc_iso_z(), status=status, summary=summary)
+        )
 
 
 def list_builds(project: str) -> list[dict]:
-    return list(reversed(_load_index(project)["builds"]))
+    try:
+        with session_scope() as session:
+            rows = session.scalars(
+                select(BuildLog)
+                .where(BuildLog.project == project)
+                .order_by(BuildLog.build_id.desc())
+            ).all()
+        return [
+            {
+                "id": r.build_id, "started_at": r.started_at or "",
+                "finished_at": r.finished_at, "status": r.status or "",
+                "summary": r.summary or "", "type": r.type or "",
+                "version_id": r.version_id,
+            }
+            for r in rows
+        ]
+    except Exception:
+        return []
 
 
 def get_build(project: str, build_id: int) -> dict | None:
-    log_file = _builds_dir(project) / f"build_{build_id}.json"
-    if not log_file.exists():
-        return None
-    return json.loads(log_file.read_text(encoding="utf-8"))
+    try:
+        with session_scope() as session:
+            log_lines = session.scalars(
+                select(BuildLogLine.line)
+                .where(BuildLogLine.project == project, BuildLogLine.build_id == build_id)
+                .order_by(BuildLogLine.seq)
+            ).all()
+        return {"log": list(log_lines)}
+    except Exception:
+        return {"log": []}
 
 
 def set_build_version(project: str, build_id: int, version_id: str) -> None:
-    idx = _load_index(project)
-    for b in idx["builds"]:
-        if b["id"] == build_id:
-            b["version_id"] = version_id
-            break
-    _save_index(project, idx)
+    try:
+        with session_scope() as session:
+            session.execute(
+                update(BuildLog)
+                .where(BuildLog.project == project, BuildLog.build_id == build_id)
+                .values(version_id=version_id)
+            )
+    except Exception:
+        pass
 
 
 def get_build_entry(project: str, build_id: int) -> dict | None:
-    idx = _load_index(project)
-    for b in idx["builds"]:
-        if b["id"] == build_id:
-            return dict(b)
-    return None
+    try:
+        with session_scope() as session:
+            row = session.get(BuildLog, {"project": project, "build_id": build_id})
+        if row is None:
+            return None
+        return {
+            "id": row.build_id, "started_at": row.started_at or "",
+            "finished_at": row.finished_at, "status": row.status or "",
+            "summary": row.summary or "", "type": row.type or "",
+            "version_id": row.version_id,
+        }
+    except Exception:
+        return None

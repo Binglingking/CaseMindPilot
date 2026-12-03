@@ -13,6 +13,6 @@ COPY backend /app/backend
 COPY prompts /app/prompts
 
 ENV PYTHONPATH=/app
-EXPOSE 8888
+EXPOSE 8900
 
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8888"]
+CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8900"]

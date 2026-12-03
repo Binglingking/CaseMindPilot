@@ -5,7 +5,6 @@ Fixed: source_refs handling for both string and dict formats (2026-05-07)
 from __future__ import annotations
 
 import io
-import re
 import traceback
 
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
@@ -51,11 +50,13 @@ _DEFAULT_COL_WIDTH = {name: w for name, w in COLUMNS}
 
 
 def _split_numbered(text: str) -> str:
-    """将单元格内的编号内容分行，参考 docs/md_to_excel.py 的 split_numbered_content"""
-    if not text:
-        return text
-    # 使用正则匹配 "空格+数字+点"，替换为 "换行+数字+点"
-    return re.sub(r"\s+(\d+\.)", r"\n\1", str(text))
+    """将单元格内容拆分为「N. 条目」逐行形式（bug单#13：前置/预期自动加序号分行）。
+
+    委托 md_case_utils.format_numbered_multiline：兼容 "1.xxx 2.yyy"、"1.xxx2.yyy"
+    （无空格）、"1、xxx 2、yyy"（顿号）、换行/分号分隔文本，并统一重编号；
+    小数/版本号（"1.5秒"）不会被误切。
+    """
+    return format_numbered_multiline(text)
 
 
 def _apply_style(ws, headers: list[str], n_data_rows: int,
@@ -214,7 +215,13 @@ def _excel_from_md(md_content: str) -> bytes:
 
     headers, rows = parse_md_table_rows(md_content)
     if not headers:
+        # 只有表头+分隔行（0 条数据，bug单#21：生成失败曾静默落空文件）
+        table_lines = [l for l in md_content.splitlines() if l.strip().startswith("|")]
+        if len(table_lines) >= 2:
+            raise ValueError("文件中没有用例数据（生成结果为空），请重新生成")
         raise ValueError("Markdown 中未找到有效表格")
+    if not rows:
+        raise ValueError("文件中没有用例数据（表格为空，可能是生成结果为空）")
 
     split_indices = {i for i, h in enumerate(headers) if h in _SPLIT_COLS}
     formatted_rows = []
@@ -273,12 +280,14 @@ def write_with_team_template(cases: list[dict], *, default_creator: str = "") ->
             steps_text = str(steps_arr)
 
         # 前置
-        pre_raw = c.get("preconditions", "") or c.get("preconditions_text", "")
-        pre = format_numbered_multiline(pre_raw)
+        pre = c.get("preconditions", "") or c.get("preconditions_text", "")
+        if isinstance(pre, list):
+            pre = "\n".join(str(p) for p in pre)
 
         # 预期：列表/单值/逐步合并
-        expected_raw = c.get("expected_result") or c.get("expected") or ""
-        expected = format_numbered_multiline(expected_raw)
+        expected = c.get("expected_result") or c.get("expected") or ""
+        if isinstance(expected, list):
+            expected = "\n".join(str(p) for p in expected)
         # 兜底：从 steps[*].expected 合并（LegacyCase 形态）
         if not expected and isinstance(steps_arr, list):
             expects = []
@@ -335,6 +344,9 @@ def _excel_from_cases(cases: list[dict]) -> bytes:
         ws.cell(row=1, column=ci, value=h)
 
     for ri, c in enumerate(cases):
+        # 防御：跳过非 dict 条目，避免 .get() 抛 AttributeError
+        if not isinstance(c, dict):
+            continue
         # 处理steps：支持列表和字符串格式
         steps_arr = c.get("steps") or []
         if isinstance(steps_arr, list):
@@ -347,11 +359,21 @@ def _excel_from_cases(cases: list[dict]) -> bytes:
         else:
             steps_text = str(steps_arr)
 
-        # 处理preconditions：支持列表和字符串，标号分行
-        preconditions = format_numbered_multiline(c.get("preconditions", ""))
+        # 处理preconditions：支持列表和字符串
+        preconditions = c.get("preconditions", "")
+        if isinstance(preconditions, list):
+            preconditions = "\n".join(str(p) for p in preconditions)
 
-        # 处理expected：兼容不同字段名，标号分行
-        expected = format_numbered_multiline(c.get("expected") or c.get("expected_result", ""))
+        # 处理expected：兼容不同字段名；LegacyCase 形态预期挂在 steps[*].expected，兜底合并
+        expected = c.get("expected") or c.get("expected_result", "")
+        if not expected and isinstance(steps_arr, list):
+            expects = []
+            for j, s in enumerate(steps_arr):
+                if isinstance(s, dict) and s.get("expected"):
+                    idx = s.get("index") or s.get("step") or j + 1
+                    expects.append(f"{idx}. {s['expected']}")
+            if expects:
+                expected = "\n".join(expects)
 
         # 处理source_refs：支持多种格式（字符串数组或字典数组）
         source_refs = c.get("source_refs") or []

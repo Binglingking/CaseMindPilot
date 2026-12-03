@@ -78,9 +78,9 @@ def llm_yes(monkeypatch):
     def chat(messages, cfg, **kw):
         n = messages[1]["content"].count("--- 第 ")
         items = [{
-            "is_conflict": True, "type": "numeric",
+            "pair_id": f"P{i}", "is_conflict": True, "type": "numeric",
             "severity": "high", "description": "数值冲突", "evidence": "A vs B",
-        } for _ in range(max(n, 1))]
+        } for i in range(1, max(n, 1) + 1)]
         return json.dumps({"items": items}, ensure_ascii=False)
     monkeypatch.setattr(det_mod._llm_mod, "chat", chat)
 

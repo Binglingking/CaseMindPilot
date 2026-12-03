@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable
 
 
 @dataclass
@@ -10,29 +9,27 @@ class Chunk:
     text: str
     source: str
     index: int
+    start: int = 0
+    end: int = 0
 
 
 def chunk_text(text: str, source: str, size: int = 800, overlap: int = 120) -> list[Chunk]:
-    text = text.replace("\r\n", "\n")
-    paragraphs = [p.strip() for p in text.split("\n") if p.strip()]
+    if size <= 0 or not 0 <= overlap < size:
+        raise ValueError("分片长度应大于重叠长度")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     chunks: list[Chunk] = []
-    buf = ""
-    idx = 0
-    for p in paragraphs:
-        if len(buf) + len(p) + 1 <= size:
-            buf = f"{buf}\n{p}" if buf else p
-        else:
-            if buf:
-                chunks.append(Chunk(text=buf, source=source, index=idx))
-                idx += 1
-                tail = buf[-overlap:] if overlap > 0 else ""
-                buf = f"{tail}\n{p}" if tail else p
-            else:
-                # single paragraph larger than size — hard-split
-                for i in range(0, len(p), size - overlap):
-                    chunks.append(Chunk(text=p[i:i+size], source=source, index=idx))
-                    idx += 1
-                buf = ""
-    if buf:
-        chunks.append(Chunk(text=buf, source=source, index=idx))
+    start = 0
+    while start < len(text):
+        end = min(start + size, len(text))
+        if end < len(text):
+            pivot = text.rfind("\n", start + max(size // 2, overlap), end)
+            if pivot >= 0:
+                end = pivot + 1
+        excerpt = text[start:end]
+        if body := excerpt.strip():
+            left = start + len(excerpt) - len(excerpt.lstrip())
+            chunks.append(Chunk(body, source, len(chunks), left, left + len(body)))
+        if end == len(text):
+            break
+        start = end - overlap
     return chunks

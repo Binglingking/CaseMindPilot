@@ -57,12 +57,14 @@ class ConflictPair(BaseModel):
     resolved_at: Optional[str] = None
     # 供 UI 展示：两条 KP 简短内容（检测时快照，避免前端再查）
     kp_contents: list[str] = Field(default_factory=list, max_length=2)
+    kp_versions: list[str] = Field(default_factory=list, max_length=2)
 
 
 # ---- LLM judge 输出 Schema（不直接落盘） -------------------------------------
 
 class ConflictJudgeItem(BaseModel):
     """LLM 对一对候选 KP 的判断。"""
+    pair_id: str
     is_conflict: bool
     type: ConflictType = "other"
     severity: Severity = "medium"

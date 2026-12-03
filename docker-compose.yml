@@ -5,9 +5,9 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
-    container_name: casemind-backend
+    container_name: casemindpilot-backend
     ports:
-      - "8888:8888"
+      - "8900:8900"
     volumes:
       - ./docs:/app/docs
       - ./memory:/app/memory
@@ -19,8 +19,8 @@ services:
     build:
       context: .
       dockerfile: frontend/Dockerfile
-    container_name: casemind-frontend
+    container_name: casemindpilot-frontend
     ports:
-      - "5173:80"
+      - "5174:80"
     depends_on:
       - backend

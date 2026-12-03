@@ -263,7 +263,7 @@ class CaseGenPipeline(AgentBase):
         except Exception as e:  # noqa: BLE001
             return self._mark_failed(state, 3, f"step3 输入解析失败: {e!r}")
 
-        allowed_kp_ids = {kp.kp_id for kp in kp_store.load_all(state.project)}
+        allowed_kp_ids = {kp.kp_id for kp in kp_store.load_all(state.project) if not kp.orphan}
         allowed_chunk_ids = _all_chunk_ids(state.project)
 
         try:

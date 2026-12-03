@@ -197,6 +197,24 @@ def test_stage2_extract_drops_invalid_source_ref(tmp_settings):
     assert sigs == [], "未匹配 source_ref 的必须丢弃"
 
 
+def test_incremental_analysis_reuses_cached_signals(tmp_settings):
+    batch = _mk_batch_one_case_one_leaf()
+    chat = _make_chat_returning([{
+        "type": "business_rule", "content": "登录成功后跳转首页", "module": "账号",
+        "source_kind": "case", "source_ref": "LC_aabb_0002", "confidence": 0.9,
+    }])
+    initial, calls, errors = stage2_extract.extract(batch, cfg=LLMConfig(), chat_fn=chat, incremental=True)
+    assert len(initial) == 1 and calls == 2 and not errors
+
+    def unexpected_call(*_args):
+        pytest.fail("不应为未变化的记录调用模型")
+
+    cached, calls, errors = stage2_extract.extract(
+        batch, cfg=LLMConfig(), chat_fn=unexpected_call, incremental=True,
+    )
+    assert cached == initial and calls == 0 and not errors
+
+
 def test_stage2_extract_drops_low_confidence(tmp_settings):
     batch = _mk_batch_one_case_one_leaf()
     chat = _make_chat_returning([

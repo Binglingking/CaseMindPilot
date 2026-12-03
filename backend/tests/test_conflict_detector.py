@@ -69,9 +69,9 @@ def _judge_json(decisions: list[bool],
                 severity: str = "high",
                 description: str = "冲突示例") -> str:
     items = [{
-        "is_conflict": b, "type": ctype, "severity": severity,
+        "pair_id": f"P{i}", "is_conflict": b, "type": ctype, "severity": severity,
         "description": description, "evidence": "A vs B",
-    } for b in decisions]
+    } for i, b in enumerate(decisions, 1)]
     return json.dumps({"items": items}, ensure_ascii=False)
 
 
@@ -188,14 +188,14 @@ def test_module_filter(tmp_settings, stub_embed, llm_all_yes):
     assert all("登录" in kp_id for c in loaded for kp_id in c.kp_ids)
 
 
-def test_same_chunk_pairs_skipped(tmp_settings, stub_embed, llm_all_yes):
-    """同 chunk 内两条 KP 不算冲突候选。"""
+def test_same_chunk_pairs_are_checked(tmp_settings, stub_embed, llm_all_yes):
+    """同一个片段里也可能有矛盾。"""
     kp_store.save_all(PROJECT, [
         _kp("KP_x_br_0001", "A", chunk_id="same.md::0::x"),
         _kp("KP_x_br_0002", "B", chunk_id="same.md::0::x"),
     ])
     _, stats = det_mod.ConflictDetector(PROJECT).detect(_cfg(), sim_low=0.0)
-    assert stats.candidate_pairs == 0
+    assert stats.candidate_pairs == 1
 
 
 def test_sim_high_filters_near_duplicates(tmp_settings, stub_embed, llm_all_yes):

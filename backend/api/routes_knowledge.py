@@ -15,7 +15,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from backend.core import kp_store
-from backend.schemas.knowledge_point import KPSource, KPType
+from backend.core.llm import LLMConfig
+from backend.schemas.knowledge_point import KPType
 
 
 router = APIRouter()
@@ -29,9 +30,16 @@ class KPUpdateBody(BaseModel):
     aliases: Optional[list[str]] = Field(None, max_length=5)
 
 
+class KPRebuildModel(BaseModel):
+    base_url: str
+    api_key: str = ""
+    model: str
+
+
 class KPRebuildBody(BaseModel):
     project: str
     keep_edited: bool = True
+    llm: KPRebuildModel | None = None
 
 
 # ---- 读取 -----------------------------------------------------------------
@@ -116,26 +124,32 @@ def delete_point(kp_id: str, project: str):
 
 @router.post("/rebuild")
 def rebuild(body: KPRebuildBody):
-    """全量重建。
+    """Rebuild from published source chunks without dropping the previous knowledge first."""
+    from backend.agents.knowledge_extractor import KnowledgeExtractor
+    from backend.api.routes_settings import get_runtime_features
+    from backend.core.vector_store import VectorStore
+    from backend.services.memory_version_service import memory_write_lock
 
-    MVP 实现：读取现有 memory 缓存里的 chunk 不现实（缓存只有 summary）。
-    真正重建需要走一遍 MemoryAgent.build(rebuild_all=True) 并打开 features.enable_knowledge_extraction。
-    这里暂时只提供一个"清空 + 置 orphan 提示"的轻量版本——具体的重新抽取由前端触发
-    `/api/memory/build` 完成。
-    """
-    # 暂不在这里触发 LLM；由 /api/memory/build 承担
-    # 这里只做 "清空 kp 缓存 + 保留 edited_by_user 条目" 的准备动作
-    existing = kp_store.load_all(body.project)
-    edited = [kp for kp in existing if kp.edited_by_user]
-    kp_store.clear_all(body.project)
-    if body.keep_edited and edited:
-        # 保留的条目全部打 orphan=True，用户走完 build 后会被重新消化
-        kp_store.save_all(body.project, [
-            kp.model_copy(update={"orphan": True}) for kp in edited
-        ])
-    return {
-        "ok": True,
-        "project": body.project,
-        "preserved_edited": len(edited) if body.keep_edited else 0,
-        "hint": "已清空知识点缓存。请在「记忆」页触发『重建记忆』以重新抽取（需打开 features.enable_knowledge_extraction）。",
-    }
+    if body.llm is None:
+        return {"ok": True, "project": body.project, "status": "needs_model",
+                "preserved_edited": sum(kp.edited_by_user for kp in kp_store.load_all(body.project)),
+                "hint": "现有知识点已保留。请指定模型，或从记忆面板触发重建。"}
+    if not get_runtime_features().enable_knowledge_extraction:
+        raise HTTPException(403, "知识点抽取未启用")
+    with memory_write_lock(body.project):
+        groups: dict[tuple[str, str], list] = {}
+        for chunk in VectorStore(body.project).all_chunks():
+            source = chunk.metadata.get("knowledge_source")
+            version = chunk.metadata.get("document_version")
+            if source and version:
+                groups.setdefault((source, version), []).append(chunk)
+        if not groups:
+            raise HTTPException(409, "没有可重新抽取的来源片段，请先构建项目记忆")
+        try:
+            outcome = KnowledgeExtractor(body.project).rebuild_all(
+                [(source, version, chunks) for (source, version), chunks in groups.items()],
+                LLMConfig(**body.llm.model_dump()), body.keep_edited,
+            )
+        except (RuntimeError, ValueError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+    return {"ok": True, "status": "completed", **outcome}

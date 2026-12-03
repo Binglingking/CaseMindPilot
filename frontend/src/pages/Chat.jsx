@@ -1,19 +1,33 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../api.js';
+import { BookOpen, ChevronDown, CircleHelp, ClipboardCheck, FileSearch, History, ListPlus, MessageSquare, Network, Plus, Sparkles } from 'lucide-react';
+import { Glyph, PanelHeading, SectionNav } from '../components/Workspace.jsx';
+import PageHeader from '../components/PageHeader.jsx';
 import {
   useProject, useChats, newChat, useLast, getStreamOutput,
 } from '../store.js';
 import AiModelSelect, { useScopedLLM } from '../components/AiModelSelect.jsx';
 import UnitDraftCard from '../components/UnitDraftCard.jsx';
+import ReqOutlineCard from '../components/ReqOutlineCard.jsx';
+import UnitReviewCard from '../components/UnitReviewCard.jsx';
+import CaseReviewCard from '../components/CaseReviewCard.jsx';
 import BatchProgressCard from '../components/BatchProgressCard.jsx';
 import BatchResultCard from '../components/BatchResultCard.jsx';
-import TestCaseTable from '../components/TestCaseTable.jsx';
-import XMindTree from '../components/XMindTree.jsx';
+import BatchUnitPreview from '../components/BatchUnitPreview.jsx';
+import { useExportNameDialog } from '../components/ExportNameDialog.jsx';
+import FilePickers from '../components/FilePickers.jsx';
+import { upsertBatchTask, setBatchProgress, finishTask, upsertTask, updateTask } from '../taskCenter.js';
 
 const MAX_IMAGE_SIZE_MB = 10;
 const ALLOWED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 const ALLOWED_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
+
+// 任务中心展示名（bug单#22，与后端 _MODE_LABELS 一致）
+const CHAT_MODE_LABELS = {
+  qa: 'AI 问答', chat: 'AI 对话', testcase: '生成测试用例',
+  xmind: '生成 XMind', req_analysis: '需求分析',
+};
 
 function splitThinking(text) {
   if (!text) return { thinking: '', answer: '' };
@@ -60,11 +74,11 @@ function ReqAnalysisCard({ data, onDownloadPDF }) {
       <div style={{
         display: 'flex', alignItems: 'center', justifyContent: 'space-between',
         marginBottom: 16, paddingBottom: 12,
-        borderBottom: '1px solid #211f24',
+        borderBottom: '1px solid var(--c-border-soft)',
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span className="mi" style={{ fontSize: 22, color: '#cfbcff' }}>assignment</span>
-          <span style={{ fontSize: 16, fontWeight: 700, color: '#e6e0e9' }}>需求分析报告</span>
+          <span className="mi" style={{ fontSize: 22, color: 'var(--c-primary)' }}>assignment</span>
+          <span style={{ fontSize: 16, fontWeight: 700, color: 'var(--c-text)' }}>需求分析报告</span>
         </div>
         <button
           className="primary"
@@ -104,13 +118,13 @@ function ReqAnalysisCard({ data, onDownloadPDF }) {
       {/* 总体评价 */}
       {summary && (
         <div style={{
-          background: 'rgba(207,188,255,0.06)', borderRadius: 12,
-          padding: 14, marginBottom: 20, border: '1px solid #211f24',
+          background: 'rgba(var(--c-primary-rgb),0.06)', borderRadius: 12,
+          padding: 14, marginBottom: 20, border: '1px solid var(--c-border-soft)',
         }}>
-          <div style={{ fontSize: 12, fontWeight: 600, color: '#cfbcff', marginBottom: 6 }}>
+          <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--c-primary)', marginBottom: 6 }}>
             总体评价
           </div>
-          <div style={{ fontSize: 13, color: '#b5afbd', lineHeight: 1.7 }}>{summary}</div>
+          <div style={{ fontSize: 13, color: 'var(--c-text-3)', lineHeight: 1.7 }}>{summary}</div>
         </div>
       )}
 
@@ -118,7 +132,7 @@ function ReqAnalysisCard({ data, onDownloadPDF }) {
       {issueList.length > 0 && (
         <div>
           <div style={{
-            fontSize: 13, fontWeight: 600, color: '#948e9c', marginBottom: 12,
+            fontSize: 13, fontWeight: 600, color: 'var(--c-text-4)', marginBottom: 12,
           }}>
             发现 {issueList.length} 个问题
           </div>
@@ -128,7 +142,7 @@ function ReqAnalysisCard({ data, onDownloadPDF }) {
             return (
               <div key={issue.id || i} style={{
                 background: '#1b1920', borderRadius: 12, padding: 16,
-                marginBottom: 10, border: '1px solid #211f24',
+                marginBottom: 10, border: '1px solid var(--c-border-soft)',
                 borderLeft: `3px solid ${scfg.color}`,
               }}>
                 {/* 标题行 */}
@@ -137,7 +151,7 @@ function ReqAnalysisCard({ data, onDownloadPDF }) {
                   flexWrap: 'wrap',
                 }}>
                   <span style={{
-                    fontSize: 10, fontWeight: 600, color: '#494551',
+                    fontSize: 10, fontWeight: 600, color: 'var(--c-border-strong)',
                     fontFamily: '"Space Grotesk", monospace',
                   }}>
                     {issue.id || `ISS-${String(i + 1).padStart(3, '0')}`}
@@ -166,13 +180,13 @@ function ReqAnalysisCard({ data, onDownloadPDF }) {
                   <InfoRow icon="subject" label="问题描述" text={issue.description} />
                 )}
                 {issue.location && (
-                  <InfoRow icon="location_on" label="所在位置" text={issue.location} color="#948e9c" />
+                  <InfoRow icon="location_on" label="所在位置" text={issue.location} color="var(--c-text-4)" />
                 )}
                 {issue.impact && (
-                  <InfoRow icon="warning" label="影响分析" text={issue.impact} color="#e7c365" />
+                  <InfoRow icon="warning" label="影响分析" text={issue.impact} color="var(--c-warn)" />
                 )}
                 {issue.suggestion && (
-                  <InfoRow icon="lightbulb" label="改进建议" text={issue.suggestion} color="#7fd9a8" italic />
+                  <InfoRow icon="lightbulb" label="改进建议" text={issue.suggestion} color="var(--c-ok)" italic />
                 )}
               </div>
             );
@@ -182,7 +196,7 @@ function ReqAnalysisCard({ data, onDownloadPDF }) {
 
       {/* 无问题 */}
       {issueList.length === 0 && (
-        <div style={{ textAlign: 'center', padding: 20, color: '#948e9c', fontSize: 13 }}>
+        <div style={{ textAlign: 'center', padding: 20, color: 'var(--c-text-4)', fontSize: 13 }}>
           未发现明显问题，文档质量良好。
         </div>
       )}
@@ -190,14 +204,14 @@ function ReqAnalysisCard({ data, onDownloadPDF }) {
   );
 }
 
-function InfoRow({ icon, label, text, color = '#b5afbd', italic = false }) {
+function InfoRow({ icon, label, text, color = 'var(--c-text-3)', italic = false }) {
   return (
     <div style={{ marginBottom: 6, display: 'flex', gap: 6 }}>
       <span className="mi" style={{
-        fontSize: 13, color: '#494551', marginTop: 1, flexShrink: 0,
+        fontSize: 13, color: 'var(--c-border-strong)', marginTop: 1, flexShrink: 0,
       }}>{icon}</span>
       <div>
-        <span style={{ fontSize: 10, color: '#494551', fontWeight: 600 }}>{label}</span>
+        <span style={{ fontSize: 10, color: 'var(--c-border-strong)', fontWeight: 600 }}>{label}</span>
         <div style={{
           fontSize: 12, color, lineHeight: 1.6, marginTop: 1,
           fontStyle: italic ? 'italic' : 'normal',
@@ -211,20 +225,25 @@ function InfoRow({ icon, label, text, color = '#b5afbd', italic = false }) {
 
 function ArtifactActions({ project, artifact }) {
   const navigate = useNavigate();
+  const [requestExportName, exportDialog] = useExportNameDialog();
   if (!project || !artifact?.kind) return null;
 
-  async function download() {
-    try {
-      if (artifact.kind === 'testcase') {
-        await api.exportOutputExcel(project, 'testcase', artifact.filename);
-      } else if (artifact.kind === 'xmind') {
-        await api.downloadOutput(project, 'xmind', artifact.filename);
-      } else if (artifact.kind === 'req_analysis') {
-        await api.downloadOutput(project, 'req_analysis', artifact.pdfFilename || artifact.filename);
-      }
-    } catch (e) {
-      alert('下载失败：' + (e.message || e));
+  function download() {
+    if (artifact.kind === 'testcase') {
+      const def = artifact.filename.replace(/\.[^.]+$/, '.xlsx');
+      requestExportName(def, (name) => api.exportOutputExcel(project, 'testcase', artifact.filename, name));
+    } else if (artifact.kind === 'xmind') {
+      requestExportName(artifact.filename, (name) => api.downloadOutput(project, 'xmind', artifact.filename, name));
+    } else if (artifact.kind === 'req_analysis') {
+      const pdfName = artifact.pdfFilename || artifact.filename;
+      requestExportName(pdfName, (name) => api.downloadOutput(project, 'req_analysis', pdfName, name));
     }
+  }
+
+  // bug单#15：直接下载 .xmind 文件（后端把 Markdown 打包为 XMind Zen 结构）
+  function downloadXmindFile() {
+    const def = artifact.filename.replace(/\.(md|markdown|txt)$/i, '.xmind');
+    requestExportName(def, (name) => api.downloadXmind(project, artifact.filename, name));
   }
 
   function openInLibrary() {
@@ -242,16 +261,25 @@ function ArtifactActions({ project, artifact }) {
   const icon = artifact.kind === 'testcase' ? 'grid_on' : artifact.kind === 'xmind' ? 'description' : 'picture_as_pdf';
 
   return (
-    <div style={{ marginTop: 10, display: 'flex', gap: 8 }}>
-      <button className="ghost" onClick={download} style={{ padding: '6px 12px', fontSize: 12 }}>
-        <span className="mi" style={{ fontSize: 14, verticalAlign: -2, marginRight: 4 }}>{icon}</span>
-        {label}
-      </button>
-      <button className="ghost" onClick={openInLibrary} style={{ padding: '6px 12px', fontSize: 12 }}>
-        <span className="mi" style={{ fontSize: 14, verticalAlign: -2, marginRight: 4 }}>open_in_new</span>
-        查看（AI 用例库）
-      </button>
-    </div>
+    <>
+      <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        {artifact.kind === 'xmind' && (
+          <button className="primary" onClick={downloadXmindFile} style={{ padding: '6px 12px', fontSize: 12 }}>
+            <span className="mi" style={{ fontSize: 14, verticalAlign: -2, marginRight: 4 }}>account_tree</span>
+            下载 XMind
+          </button>
+        )}
+        <button className="ghost" onClick={download} style={{ padding: '6px 12px', fontSize: 12 }}>
+          <span className="mi" style={{ fontSize: 14, verticalAlign: -2, marginRight: 4 }}>{icon}</span>
+          {label}
+        </button>
+        <button className="ghost" onClick={openInLibrary} style={{ padding: '6px 12px', fontSize: 12 }}>
+          <span className="mi" style={{ fontSize: 14, verticalAlign: -2, marginRight: 4 }}>open_in_new</span>
+          查看（AI 用例库）
+        </button>
+      </div>
+      {exportDialog}
+    </>
   );
 }
 
@@ -269,39 +297,39 @@ function ArtifactSummaryCard({ summary }) {
     req_analysis: 'assignment',
   };
   const colorMap = {
-    testcase: '#cfbcff',
-    xmind: '#e7c365',
-    req_analysis: '#ffb4ab',
+    testcase: 'var(--c-primary)',
+    xmind: 'var(--c-warn)',
+    req_analysis: 'var(--c-bad-soft)',
   };
   return (
     <div style={{
-      background: 'rgba(207,188,255,0.06)', border: '1px solid #2d2b33',
+      background: 'rgba(var(--c-primary-rgb),0.06)', border: '1px solid var(--c-border)',
       borderRadius: 12, padding: 14, marginBottom: 4,
     }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-        <span className="mi" style={{ fontSize: 20, color: colorMap[kind] || '#cfbcff' }}>{iconMap[kind] || 'description'}</span>
-        <span style={{ fontSize: 14, fontWeight: 700, color: '#e6e0e9' }}>{titleMap[kind] || '已生成结果'}</span>
+        <span className="mi" style={{ fontSize: 20, color: colorMap[kind] || 'var(--c-primary)' }}>{iconMap[kind] || 'description'}</span>
+        <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--c-text)' }}>{titleMap[kind] || '已生成结果'}</span>
       </div>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12.5, color: '#b5afbd' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12.5, color: 'var(--c-text-3)' }}>
         {kind === 'testcase' && (
           <>
-            <div><span className="muted">用例条数：</span><span style={{ color: '#e6e0e9' }}>{count ?? 0}</span></div>
+            <div><span className="muted">用例条数：</span><span style={{ color: 'var(--c-text)' }}>{count ?? 0}</span></div>
             {modules?.length > 0 && (
               <div>
                 <span className="muted">覆盖模块：</span>
-                <span style={{ color: '#e6e0e9' }}>{modules.slice(0, 8).join('、')}{modules.length > 8 ? ` 等 ${modules.length} 个` : ''}</span>
+                <span style={{ color: 'var(--c-text)' }}>{modules.slice(0, 8).join('、')}{modules.length > 8 ? ` 等 ${modules.length} 个` : ''}</span>
               </div>
             )}
           </>
         )}
         {kind === 'xmind' && xmindStats && (
           <>
-            {xmindStats.nodes != null && <div><span className="muted">节点数：</span><span style={{ color: '#e6e0e9' }}>{xmindStats.nodes}</span></div>}
-            {xmindStats.depth != null && <div><span className="muted">最大深度：</span><span style={{ color: '#e6e0e9' }}>{xmindStats.depth}</span></div>}
+            {xmindStats.nodes != null && <div><span className="muted">节点数：</span><span style={{ color: 'var(--c-text)' }}>{xmindStats.nodes}</span></div>}
+            {xmindStats.depth != null && <div><span className="muted">最大深度：</span><span style={{ color: 'var(--c-text)' }}>{xmindStats.depth}</span></div>}
           </>
         )}
         {file && (
-          <div className="mono" style={{ fontSize: 11, color: '#948e9c', wordBreak: 'break-all' }}>
+          <div className="mono" style={{ fontSize: 11, color: 'var(--c-text-4)', wordBreak: 'break-all' }}>
             <span className="muted">保存位置：</span>{file}
           </div>
         )}
@@ -322,6 +350,28 @@ function smartTitle(userText, aiText = '') {
   const seg = stripped.split(/[。.!！?？\n；;]/)[0] || stripped;
   const title = seg.slice(0, 18).trim();
   return title || src.slice(0, 18);
+}
+
+// bug单#17：每条消息展示发送时间；AI 消息附耗时（<60s 显示秒，≥60s 显示「X分XX秒」）
+function fmtMsgTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const now = new Date();
+  const sameDay = d.getFullYear() === now.getFullYear()
+    && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  return sameDay ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+}
+
+function fmtDuration(ms) {
+  if (!ms || ms <= 0) return '';
+  const s = ms / 1000;
+  if (s < 60) return `${s.toFixed(1)}s`;
+  const m = Math.floor(s / 60);
+  const sec = Math.round(s % 60);
+  return `${m}分${String(sec).padStart(2, '0')}秒`;
 }
 
 function CitationBlock({ sources }) {
@@ -350,7 +400,7 @@ function CitationBlock({ sources }) {
   );
 }
 
-function ThinkingBlock({ text, elapsedMs, streaming }) {
+function ThinkingBlock({ text, streaming }) {
   const [open, setOpen] = useState(false);
   if (!text && !streaming) return null;
 
@@ -359,10 +409,6 @@ function ThinkingBlock({ text, elapsedMs, streaming }) {
         .filter(s => s.trim())
         .map(s => s.trim())
     : [];
-
-  const elapsed = elapsedMs
-    ? `${(elapsedMs / 1000).toFixed(1)}s`
-    : null;
 
   return (
     <details
@@ -375,8 +421,7 @@ function ThinkingBlock({ text, elapsedMs, streaming }) {
         {streaming && <span className="thinking-pulse" />}
         {!streaming && <span className="thinking-dot" />}
         <span className="thinking-label">深度思考过程</span>
-        {elapsed && <span className="thinking-time">已耗时 {elapsed}</span>}
-        {streaming && !elapsed && <span className="thinking-time">进行中…</span>}
+        {streaming && <span className="thinking-time">进行中…</span>}
       </summary>
       <div className="thinking-body-v2">
         {steps.length <= 1
@@ -395,16 +440,57 @@ const CHAT_MODE_GROUPS = [
   { key: 'xmind', label: '生成 XMind' },
   { key: 'req_analysis', label: '需求分析' },
   { key: 'augment', label: '信息补充' },
+  { key: 'case_review', label: '用例评审' },  // bug单#12
 ];
 
 const CHAT_MODE_KEYS = new Set(CHAT_MODE_GROUPS.map(g => g.key));
+
+// bug单#30：文件引用下拉推广——各模式展示哪些组（case_review 为 #12验收③ 原有三组）。
+// 下拉选择一律可选不必选：注入为参考资料，不选行为不变。
+const FILE_PICKER_GROUPS = {
+  docs: { key: 'docs', label: '需求文档', icon: 'description', color: 'var(--c-info)' },
+  xmind: { key: 'xmind', label: 'XMind', icon: 'account_tree', color: 'var(--c-warn)' },
+  cases: { key: 'cases', label: '测试用例', icon: 'fact_check', color: 'var(--c-primary)' },
+};
+const PICKER_MODES = {
+  case_review: ['docs', 'xmind', 'cases'],
+  testcase: ['docs', 'xmind', 'cases'],
+  xmind: ['docs', 'xmind'],
+  req_analysis: ['docs'],
+};
 
 function normalizeChatMode(mode) {
   return CHAT_MODE_KEYS.has(mode) ? mode : 'qa';
 }
 
-function modeLabel(mode) {
-  return CHAT_MODE_GROUPS.find(g => g.key === normalizeChatMode(mode))?.label || '问答';
+// 会话列表排序键：以「最后一条消息的发送时间」为准。
+// 这样点击某个会话不会改变顺序，只有真正产生新消息才会把它排到最前。
+// 兼容旧数据：早期消息没有 ts 字段时，从后往前找最近一条带时间戳的消息；
+// 整条会话都没有时间戳时，回退到 updatedAt / createdAt（与历史排序行为一致）。
+function chatSortKey(c) {
+  const msgs = c?.messages || [];
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const ts = msgs[i]?.ts;
+    if (typeof ts === 'number' && ts > 0) return ts;
+  }
+  return c?.updatedAt || c?.createdAt || 0;
+}
+
+// 会话列表展示的「最后消息时间」：今天显示 HH:MM，更早显示 M/D（跨年显示年份）
+function fmtChatLastTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const now = new Date();
+  const sameDay = d.getFullYear() === now.getFullYear()
+    && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  if (sameDay) return hm;
+  if (d.getFullYear() !== now.getFullYear()) {
+    return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+  }
+  return `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
 }
 
 function groupChatsByMode(chats) {
@@ -416,7 +502,7 @@ function groupChatsByMode(chats) {
     .map(g => ({
       ...g,
       items: groups[g.key].sort(
-        (a, b) => ((b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
+        (a, b) => (chatSortKey(b) - chatSortKey(a))
       ),
     }));
 }
@@ -487,14 +573,18 @@ function buildChatHistory(messages = []) {
     .slice(-12);
 }
 
-export default function Chat() {
+export default function Chat({ workbenchMode, visible = true, onBusyChange }) {
   const [project] = useProject();
+  const location = useLocation();
+  const requestedMode = ['testcase', 'req_analysis', 'xmind'].includes(location.state?.chatMode) ? location.state.chatMode : null;
+  const appliedMode = useRef(null);
   const [llm, selectedModel, setSelectedModel, defaultModel] = useScopedLLM('chat');
   const [chats, activeId, chatsApi] = useChats(project);
   const [, setLast] = useLast(project);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
-  const [selectedMode, setSelectedMode] = useState('qa');
+  useEffect(() => { onBusyChange?.(busy); }, [busy, onBusyChange]);
+  const [selectedMode, setSelectedMode] = useState(requestedMode || 'qa');
   // AI 分模块开关：仅在 testcase / xmind 模式下生效；默认关闭 → 走单次直生成
   const [aiSplitEnabled, setAiSplitEnabled] = useState(() => {
     try { return localStorage.getItem('casemind.aiSplit') === '1'; } catch { return false; }
@@ -502,8 +592,25 @@ export default function Chat() {
   useEffect(() => {
     try { localStorage.setItem('casemind.aiSplit', aiSplitEnabled ? '1' : '0'); } catch {}
   }, [aiSplitEnabled]);
+  // 需求大纲开关（bug单#9.1，仅 xmind；需开启 AI 分模块）：默认开启
+  const [reqOutlineEnabled, setReqOutlineEnabled] = useState(() => {
+    try { return localStorage.getItem('casemind.reqOutline') !== '0'; } catch { return true; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('casemind.reqOutline', reqOutlineEnabled ? '1' : '0'); } catch {}
+  }, [reqOutlineEnabled]);
+  // 模块评审开关（bug单#9.1/9.2，testcase+xmind；需开启 AI 分模块）：默认开启
+  const [unitReviewEnabled, setUnitReviewEnabled] = useState(() => {
+    try { return localStorage.getItem('casemind.unitReview') !== '0'; } catch { return true; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('casemind.unitReview', unitReviewEnabled ? '1' : '0'); } catch {}
+  }, [unitReviewEnabled]);
   const streamCtrlRef = useRef(null);
   const scrollRef = useRef(null);
+  const followLatest = useRef(true);
+  const historyToggle = useRef(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const textareaRef = useRef(null);
   const [error, setError] = useState(null);
   const [lastAnalysis, setLastAnalysis] = useState(null);  // 最近一次需求分析数据
@@ -521,7 +628,12 @@ export default function Chat() {
   const [outputItems, setOutputItems] = useState([]);
   const [mentionState, setMentionState] = useState(null); // { query, start } | null
 
+  // bug单#12验收③ + #30：聊天框上方的文件引用下拉（各模式按 PICKER_MODES 出组）
+  const [filePicks, setFilePicks] = useState({ docs: [], xmind: [], cases: [] });
+  const [pickerMenuOpen, setPickerMenuOpen] = useState(null); // 组 key | null
+
   useEffect(() => {
+    if (!visible) return;
     if (!project) {
       setLegacyCases([]);
       setLegacyXMind([]);
@@ -562,7 +674,7 @@ export default function Chat() {
         console.error('Failed to load outputs:', e);
         setOutputItems([]);
       });
-  }, [project]);
+  }, [project, visible]);
 
   const mentionCandidates = useMemo(() => {
     if (!mentionState) return [];
@@ -603,6 +715,54 @@ export default function Chat() {
 
     return [...lcFiltered, ...xmFiltered, ...reqDocs, ...tcOutputs, ...xmOutputs];
   }, [legacyCases, legacyXMind, docFiles, outputItems, mentionState]);
+
+  // bug单#12验收③/#30：下拉候选（与 @ 引用同一批数据源），mention 结构与后端一致
+  const filePickerSources = useMemo(() => ({
+    docs: docFiles.map(f => ({
+      key: `doc:${f.abs_path || f.name}`,
+      label: f.name,
+      mention: { type: 'doc', path: f.abs_path, name: f.name },
+    })),
+    xmind: [
+      ...legacyXMind.map(it => ({
+        key: `lx:${it.file_id}`, label: it.name,
+        mention: { type: 'legacy_xmind', file_id: it.file_id, name: it.name },
+      })),
+      ...outputItems.filter(o => o.kind === 'xmind').map(o => ({
+        key: `ox:${o.name}`, label: o.name,
+        mention: { type: 'output', kind: 'xmind', filename: o.name },
+      })),
+    ],
+    cases: [
+      ...legacyCases.map(it => ({
+        key: `lc:${it.file_id}`, label: it.name,
+        mention: { type: 'legacy_case', file_id: it.file_id, name: it.name },
+      })),
+      ...outputItems.filter(o => o.kind === 'testcase').map(o => ({
+        key: `ot:${o.name}`, label: o.name,
+        mention: { type: 'output', kind: 'testcase', filename: o.name },
+      })),
+    ],
+  }), [docFiles, legacyXMind, legacyCases, outputItems]);
+
+  // 切换对话时清空下拉选择与展开状态
+  useEffect(() => {
+    setFilePicks({ docs: [], xmind: [], cases: [] });
+    setPickerMenuOpen(null);
+  }, [activeId, workbenchMode]);
+
+  function toggleFilePick(group, item) {
+    setFilePicks(prev => {
+      const cur = prev[group] || [];
+      const exists = cur.some(m => JSON.stringify(m) === JSON.stringify(item.mention));
+      return {
+        ...prev,
+        [group]: exists
+          ? cur.filter(m => JSON.stringify(m) !== JSON.stringify(item.mention))
+          : [...cur, item.mention],
+      };
+    });
+  }
 
   function handleInputChange(e) {
     const v = e.target.value;
@@ -691,9 +851,25 @@ export default function Chat() {
     return found;
   }
 
+  function dedupeMentions(list) {
+    const seen = new Set();
+    const out = [];
+    for (const m of list || []) {
+      const k = JSON.stringify(m);
+      if (!seen.has(k)) { seen.add(k); out.push(m); }
+    }
+    return out;
+  }
+
+  const emptySession = useMemo(() => workbenchMode ? newChat(workbenchMode) : null, [project, workbenchMode]);
   const active = useMemo(
     () => {
       try {
+        if (workbenchMode) {
+          const group = chats.filter(chat => normalizeChatMode(chat.mode) === workbenchMode);
+          return group.find(chat => chat.id === activeId)
+            || group.sort((a, b) => chatSortKey(b) - chatSortKey(a))[0] || emptySession;
+        }
         if (!activeId) return null;
         return chats.find(c => c.id === activeId) || null;
       } catch (e) {
@@ -702,11 +878,17 @@ export default function Chat() {
         return null;
       }
     },
-    [chats, activeId],
+    [chats, activeId, workbenchMode, emptySession],
   );
   const mode = normalizeChatMode(active?.mode || selectedMode);
 
   useEffect(() => {
+    if (workbenchMode || !chatsApi.ready) return;
+    if (project && requestedMode && appliedMode.current !== location.key) {
+      appliedMode.current = location.key;
+      selectMode(requestedMode);
+      return;
+    }
     if (project && chats.length === 0) {
       const c = newChat('qa');
       chatsApi.save([c]);
@@ -715,37 +897,49 @@ export default function Chat() {
     } else if (project && !active && chats.length > 0) {
       const existing = [...chats]
         .filter(c => normalizeChatMode(c.mode) === selectedMode)
-        .sort((a, b) => ((b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)));
-      const next = existing[0] || [...chats].sort((a, b) => ((b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)))[0];
+        .sort((a, b) => (chatSortKey(b) - chatSortKey(a)));
+      const next = existing[0] || [...chats].sort((a, b) => (chatSortKey(b) - chatSortKey(a)))[0];
       if (next) {
         setSelectedMode(normalizeChatMode(next.mode));
         chatsApi.setActive(next.id);
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project, chats.length, activeId]);
+  }, [project, chats.length, activeId, chatsApi.ready, requestedMode, location.key]);
 
-  // 同步已完成批次的最新状态
+  // 同步批次的最新状态（含生成中的——SSE 静默断开时可自愈）
   const lastSyncedBatchRef = useRef({});  // { [batchId]: timestamp }
   async function syncCompletedBatches() {
     if (!project || !active) return;
-    const msg = active.messages.find(m => m.batchManifest && !m._batchRunning);
+    const msg = active.messages.find(m => m.batchManifest);
     if (!msg?.batchManifest) return;
-    
+
     const batchId = msg.batchManifest.batch_id;
     const now = Date.now();
     const lastSync = lastSyncedBatchRef.current[batchId] || 0;
-    
+
     // 如果最近 5 秒内已经同步过，跳过以避免频繁请求
     if (now - lastSync < 5000) return;
-    
+
     try {
       // 从后端重新获取最新的 manifest
       const latestManifest = await api.batchGet(project, batchId);
-      // 更新本地状态
-      mutateMsgByPredicate(active.id, m => m._batchKey === msg._batchKey, {
-        batchManifest: latestManifest,
-      });
+      const patch = { batchManifest: latestManifest };
+      // 前端还在等 SSE，但后端已是终态 → SSE 静默断开，自动恢复
+      if (msg._batchRunning && latestManifest.status && latestManifest.status !== 'running') {
+        patch._batchRunning = false;
+        patch._currentUnitId = null;
+        setBusy(false);
+      } else if (msg._batchRunning && latestManifest.status === 'running'
+        && !batchStreamCtrlRef.current[batchId]) {
+        // 本标签页没有该批次的活跃连接（如页面刷新后恢复）而 manifest 仍为
+        // running → 生成已中断（bug单#19）：停止转圈，卡片提供「继续生成」
+        patch._batchRunning = false;
+        patch._batchInterrupted = true;
+        patch._currentUnitId = null;
+        setBusy(false);
+      }
+      mutateMsgByPredicate(active.id, m => m._batchKey === msg._batchKey, patch);
       // 记录同步时间
       lastSyncedBatchRef.current[batchId] = now;
     } catch (e) {
@@ -759,12 +953,27 @@ export default function Chat() {
 
   // 当切换到有已完成批次的对话时，同步最新状态
   useEffect(() => {
-    syncCompletedBatches();
-  }, [active?.id, project]);
+    if (visible) syncCompletedBatches();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active?.id, project, visible]);
+
+  // 批次运行期间定期兜底同步（5s 节流在 sync 内部）：
+  // 即使 SSE 被代理/超时静默切断，进度也能从后端恢复
+  const syncRef = useRef(null);
+  useEffect(() => { syncRef.current = syncCompletedBatches; });
+  useEffect(() => {
+    if (!visible) return;
+    const t = setInterval(() => { try { syncRef.current?.(); } catch { /* ignore */ } }, 5000);
+    return () => clearInterval(t);
+  }, [active?.id, project, visible]);
 
   useEffect(() => {
-    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-  }, [active?.messages?.length, busy]);
+    followLatest.current = true;
+  }, [active?.id]);
+
+  useEffect(() => {
+    if (scrollRef.current && followLatest.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  }, [active?.id, active?.messages?.length, busy]);
 
   // 流式模式下内容持续更新，需要更频繁的自动滚动
   useEffect(() => {
@@ -772,7 +981,7 @@ export default function Chat() {
     const lastMsg = active?.messages?.[active.messages.length - 1];
     if (!lastMsg?._streaming) return;
     const timer = setInterval(() => {
-      if (scrollRef.current) {
+      if (scrollRef.current && followLatest.current) {
         scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
       }
     }, 100);
@@ -780,7 +989,7 @@ export default function Chat() {
   }, [busy, active?.messages]);
 
   function createNew() {
-    const c = newChat(selectedMode);
+    const c = newChat(workbenchMode || selectedMode);
     chatsApi.save([c, ...chats]);
     chatsApi.setActive(c.id);
   }
@@ -788,6 +997,21 @@ export default function Chat() {
   // ---- batch flow message mutator + handlers --------------------------
   const batchStreamCtrlRef = useRef({});  // { [batchId]: controller }
   const [batchPreview, setBatchPreview] = useState(null);  // {name, content, kind}
+  // 导出命名弹窗（bug单#3）：需求分析 PDF 下载前确认文件名
+  const [requestExportName, exportDialog] = useExportNameDialog();
+
+  // ---- 任务中心登记（bug单#22）----------------------------------------
+  // 单次生成/需求分析/评审/批次前置步骤等非批量任务：本地登记进 taskCenter，
+  // 同时把 id 作为 task_id 传给后端（服务端登记同一 id），浮窗轮询合并时按 id 去重。
+  const streamTaskIdRef = useRef(null);  // 当前流式任务 id（手动停止时标记中断）
+
+  const trackTask = (kind, label, question, extra = {}) => {
+    const id = `ui_${kind}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    upsertTask({ id, kind, label, project, question, status: 'running', ...extra });
+    return id;
+  };
+  const trackEnd = (id, status, message = '') =>
+    updateTask(id, { status, current: null, message });
 
   function mutateMsgByPredicate(chatId, predicate, patch) {
     const raw = localStorage.getItem(`casemind.chats.${project}`) || '[]';
@@ -821,13 +1045,49 @@ export default function Chat() {
   async function handleBatchConfirm(chatId, draftMsgKey, units, opts) {
     const msg = readMsg(chatId, m => m._batchKey === draftMsgKey);
     if (!msg?.batchDraft) return;
-    const { question, kind, llmSnapshot, mentions, images } = msg.batchDraft;
+    const draft = msg.batchDraft;
+    const { question, kind, llmSnapshot, mentions, images } = draft;
+    // 模块评审阶段（bug单#9.1/9.2）：勾选评审且未完成时，第一次确认先跑 AI 评审
+    const reviewWanted = !!draft.reviewWanted && !msg._reviewDone;
     setBusy(true);
+    if (reviewWanted) {
+      // 保存用户编辑后的模块，再请求评审
+      mutateMsgByPredicate(chatId, m => m._batchKey === draftMsgKey, {
+        batchDraft: { ...draft, units },
+        _reviewRunning: true,
+      });
+      let reviewTid = '';
+      try {
+        reviewTid = trackTask('review_units', '模块评审', question);
+        const r = await api.batchReviewUnits(project, question, kind, units, llmSnapshot, {
+          mentions: mentions || null,
+          outline: draft.outline || '',
+          taskId: reviewTid,
+        });
+        trackEnd(reviewTid, 'done', '模块评审完成');
+        mutateMsgByPredicate(chatId, m => m._batchKey === draftMsgKey, {
+          _reviewRunning: false,
+          batchReview: r.review || { summary: '', overall_ok: true, issues: [] },
+        });
+      } catch (e) {
+        trackEnd(reviewTid, 'failed', e.message || String(e));
+        mutateMsgByPredicate(chatId, m => m._batchKey === draftMsgKey, {
+          _reviewRunning: false,
+          _reviewError: '模块评审失败：' + (e.message || String(e)),
+        });
+      }
+      setBusy(false);
+      return;
+    }
     try {
       const r = await api.batchStart(project, question, kind, units, llmSnapshot, {
         mentions: mentions || null,
         images: images || null,
         max_parallel: opts?.max_parallel || 1,
+        outline: draft.outline || '',
+        review: (msg.batchReview || msg._reviewNotes)
+          ? { ...(msg.batchReview || {}), user_notes: msg._reviewNotes || '' }
+          : null,
       });
       const manifest = r.manifest;
       mutateMsgByPredicate(chatId, m => m._batchKey === draftMsgKey, {
@@ -835,52 +1095,7 @@ export default function Chat() {
         batchManifest: manifest,
         _batchRunning: true,
       });
-
-      const ctrl = api.batchRunStream(project, manifest.batch_id, llmSnapshot, {
-        target_cases_per_unit: 50, only_pending: true,
-      }, {
-        async onEvent(evt) {
-          if (evt.event === 'unit_started') {
-            patchManifestUnit(chatId, draftMsgKey, evt.unit_id, { status: 'running' },
-              { _currentUnitId: evt.unit_id });
-          } else if (evt.event === 'unit_done' || evt.event === 'unit_failed') {
-            patchManifestUnit(chatId, draftMsgKey, evt.unit_id, evt.unit || {});
-          } else if (evt.event === 'batch_done') {
-            // 从后端重新获取最新的 manifest 以确保状态一致
-            try {
-              const latestManifest = await api.batchGet(project, manifest.batch_id);
-              mutateMsgByPredicate(chatId, m => m._batchKey === draftMsgKey, {
-                _batchRunning: false,
-                _currentUnitId: null,
-                batchManifest: latestManifest,
-              });
-            } catch (e) {
-              console.warn('Failed to fetch final manifest:', e);
-              // 降级：使用事件中的 manifest
-              mutateMsgByPredicate(chatId, m => m._batchKey === draftMsgKey, {
-                _batchRunning: false,
-                _currentUnitId: null,
-              });
-              if (evt.manifest) {
-                mutateMsgByPredicate(chatId, m => m._batchKey === draftMsgKey, {
-                  batchManifest: evt.manifest,
-                });
-              }
-            }
-            setBusy(false);
-            delete batchStreamCtrlRef.current[manifest.batch_id];
-            api.listOutputs(project).then(r => setOutputItems(r.outputs || [])).catch(() => {});
-          }
-        },
-        onError(err) {
-          mutateMsgByPredicate(chatId, m => m._batchKey === draftMsgKey, {
-            _batchError: err.message || String(err), _batchRunning: false,
-          });
-          setBusy(false);
-          delete batchStreamCtrlRef.current[manifest.batch_id];
-        },
-      });
-      batchStreamCtrlRef.current[manifest.batch_id] = ctrl;
+      runBatchStream(chatId, draftMsgKey, manifest, llmSnapshot);
     } catch (e) {
       mutateMsgByPredicate(chatId, m => m._batchKey === draftMsgKey, {
         _batchError: e.message || String(e),
@@ -896,15 +1111,250 @@ export default function Chat() {
     });
   }
 
-  async function handleBatchDownload(manifest, fmt) {
-    try {
-      const fname = fmt === 'zip'
-        ? `${manifest.batch_name}.zip`
-        : (manifest.kind === 'testcase' ? `${manifest.batch_name}.xlsx` : `${manifest.batch_name}.md`);
-      await api.batchDownload(project, manifest.batch_id, fmt, fname);
-    } catch (e) {
-      alert('下载失败：' + (e.message || e));
+  /** 启动批次生成 SSE 流（handleBatchConfirm / 中断重试共用，bug单#19）。
+   *  任务进度同步注册到任务中心，浮窗跨页面显示。 */
+  function runBatchStream(chatId, draftMsgKey, manifest, llmSnapshot) {
+    const taskId = `batch:${manifest.batch_id}`;
+    let tDone = 0, tFailed = 0;
+    upsertBatchTask({
+      id: taskId,
+      batchId: manifest.batch_id,
+      batchName: manifest.batch_name,
+      kind: manifest.kind,
+      project,
+      question: manifest.question,
+      total: manifest.units.length,
+      status: 'running',
+    });
+
+    const ctrl = api.batchRunStream(project, manifest.batch_id, llmSnapshot, {
+      target_cases_per_unit: 50, only_pending: true,
+    }, {
+      async onEvent(evt) {
+        if (evt.event === 'unit_started') {
+          setBatchProgress(taskId, { currentUnit: evt.name || evt.unit_id });
+          patchManifestUnit(chatId, draftMsgKey, evt.unit_id, { status: 'running' },
+            { _currentUnitId: evt.unit_id });
+        } else if (evt.event === 'unit_done') {
+          // 事件顶层字段即补丁（后端 unit_done/unit_failed 不带嵌套 unit 对象）
+          tDone += 1;
+          setBatchProgress(taskId, { done: tDone, failed: tFailed, currentUnit: null });
+          patchManifestUnit(chatId, draftMsgKey, evt.unit_id, {
+            status: evt.status || 'done',
+            output_file: evt.output_file || null,
+            case_count: evt.case_count || 0,
+            node_count: evt.node_count || 0,
+            error: null,
+          }, { _currentUnitId: null });
+        } else if (evt.event === 'unit_failed') {
+          tFailed += 1;
+          setBatchProgress(taskId, { done: tDone, failed: tFailed, currentUnit: null });
+          patchManifestUnit(chatId, draftMsgKey, evt.unit_id, {
+            status: evt.status || 'failed',
+            error: evt.error || '未知错误',
+          }, { _currentUnitId: null });
+        } else if (evt.event === 'batch_done') {
+          finishTask(taskId, tFailed > 0 ? 'partial' : 'done');
+          // 从后端重新获取最新的 manifest 以确保状态一致
+          try {
+            const latestManifest = await api.batchGet(project, manifest.batch_id);
+            mutateMsgByPredicate(chatId, m => m._batchKey === draftMsgKey, {
+              _batchRunning: false,
+              _batchInterrupted: false,
+              _currentUnitId: null,
+              batchManifest: latestManifest,
+            });
+          } catch (e) {
+            console.warn('Failed to fetch final manifest:', e);
+            // 降级：使用事件中的 manifest
+            mutateMsgByPredicate(chatId, m => m._batchKey === draftMsgKey, {
+              _batchRunning: false,
+              _batchInterrupted: false,
+              _currentUnitId: null,
+            });
+            if (evt.manifest) {
+              mutateMsgByPredicate(chatId, m => m._batchKey === draftMsgKey, {
+                batchManifest: evt.manifest,
+              });
+            }
+          }
+          setBusy(false);
+          delete batchStreamCtrlRef.current[manifest.batch_id];
+          api.listOutputs(project).then(r => setOutputItems(r.outputs || [])).catch(() => {});
+        }
+      },
+      onError(err) {
+        finishTask(taskId, 'failed');
+        mutateMsgByPredicate(chatId, m => m._batchKey === draftMsgKey, {
+          _batchError: err.message || String(err), _batchRunning: false,
+        });
+        setBusy(false);
+        delete batchStreamCtrlRef.current[manifest.batch_id];
+      },
+    });
+    batchStreamCtrlRef.current[manifest.batch_id] = ctrl;
+  }
+
+  /** 中断/失败批次继续生成（bug单#19）：only_pending 重跑 running/failed/pending 单元 */
+  async function handleBatchRetry(chatId, draftMsgKey, manifest) {
+    const msg = readMsg(chatId, m => m._batchKey === draftMsgKey);
+    const llmSnapshot = msg?._batchCtx?.llmSnapshot;
+    if (!llmSnapshot) {
+      alert('缺少生成时的模型配置，无法继续生成。请重新发起生成。');
+      return;
     }
+    setBusy(true);
+    mutateMsgByPredicate(chatId, m => m._batchKey === draftMsgKey, {
+      _batchRunning: true, _batchError: null, _batchInterrupted: false,
+    });
+    runBatchStream(chatId, draftMsgKey, manifest, llmSnapshot);
+  }
+
+  // 确认需求大纲 → 携带大纲继续分模块（bug单#9.1）
+  async function handleOutlineConfirm(chatId, key, outlineText) {
+    const msg = readMsg(chatId, m => m._batchKey === key);
+    if (!msg?._batchCtx) return;
+    const { question, kind, llmSnapshot, mentions, images } = msg._batchCtx;
+    setBusy(true);
+    mutateMsgByPredicate(chatId, m => m._batchKey === key, {
+      reqOutline: outlineText, _outlineDone: true, _batchSplitting: true,
+    });
+    let splitTid = '';
+    try {
+      splitTid = trackTask('split', 'AI 拆分模块', question);
+      const draft = await api.batchSplit(project, question, kind, llmSnapshot, {
+        mentions: mentions || null,
+        images: images || null,
+        target_cases_per_unit: 50,
+        outline: outlineText,
+      });
+      trackEnd(splitTid, 'done', '模块拆分完成，待人工确认');
+      mutateMsgByPredicate(chatId, m => m._batchKey === key, {
+        _batchSplitting: false,
+        batchDraft: {
+          question, kind,
+          units: draft.units || [],
+          rationale: draft.rationale || '',
+          fallback: !!draft.fallback,
+          llmSnapshot, mentions: mentions || null, images: images || null,
+          outline: outlineText,
+          reviewWanted: unitReviewEnabled,
+        },
+      });
+    } catch (e) {
+      trackEnd(splitTid, 'failed', e.message || String(e));
+      mutateMsgByPredicate(chatId, m => m._batchKey === key, {
+        _batchSplitting: false, _batchError: e.message || String(e),
+      });
+    }
+    setBusy(false);
+  }
+
+  // 取消需求大纲：整个批次流程终止
+  function handleOutlineCancel(chatId, key) {
+    mutateMsgByPredicate(chatId, m => m._batchKey === key, {
+      reqOutline: null, _outlineDone: false, _batchCancelled: true,
+    });
+  }
+
+  // 确认评审意见 → 按意见重新优化模块，返回新草稿（bug单#9）
+  async function handleReviewConfirm(chatId, key, reviewText) {
+    const msg = readMsg(chatId, m => m._batchKey === key);
+    if (!msg?.batchDraft) return;
+    const { question, kind, llmSnapshot, mentions, units } = msg.batchDraft;
+    setBusy(true);
+    mutateMsgByPredicate(chatId, m => m._batchKey === key, {
+      _optimizing: true, _reviewNotes: reviewText, _reviewError: null,
+    });
+    let optTid = '';
+    try {
+      optTid = trackTask('optimize_units', '重新优化模块', question);
+      const draft = await api.batchOptimizeUnits(project, question, kind, units, llmSnapshot, {
+        mentions: mentions || null,
+        outline: msg.batchDraft.outline || '',
+        review: reviewText,
+        target_cases_per_unit: 50,
+        taskId: optTid,
+      });
+      trackEnd(optTid, 'done', '模块已重新优化，待人工确认');
+      mutateMsgByPredicate(chatId, m => m._batchKey === key, {
+        _optimizing: false, _reviewDone: true, batchReview: null,
+        batchDraft: {
+          ...msg.batchDraft,
+          units: draft.units || msg.batchDraft.units,
+          rationale: draft.rationale || msg.batchDraft.rationale,
+          fallback: !!draft.fallback,
+          optimized: true,
+        },
+      });
+    } catch (e) {
+      trackEnd(optTid, 'failed', e.message || String(e));
+      mutateMsgByPredicate(chatId, m => m._batchKey === key, {
+        _optimizing: false,
+        _reviewError: '重新优化失败：' + (e.message || String(e)),
+      });
+    }
+    setBusy(false);
+  }
+
+  // 跳过评审优化，直接用当前模块生成
+  function handleReviewSkip(chatId, key) {
+    mutateMsgByPredicate(chatId, m => m._batchKey === key, {
+      _reviewDone: true, batchReview: null,
+    });
+  }
+
+  // 取消模块评审 → 回到模块确认卡
+  function handleReviewCancel(chatId, key) {
+    mutateMsgByPredicate(chatId, m => m._batchKey === key, {
+      batchReview: null, _reviewError: null,
+    });
+  }
+
+  // 用例评审：按用户确认/编辑后的条目生成优化用例（bug单#12）
+  async function handleCaseReviewApply(chatId, rvKey, items) {
+    const msg = readMsg(chatId, m => m._caseReviewKey === rvKey);
+    if (!msg?.caseReview) return;
+    setBusy(true);
+    mutateMsgByPredicate(chatId, m => m._caseReviewKey === rvKey, { _caseReviewApplying: true });
+    let applyTid = '';
+    try {
+      applyTid = trackTask('case_review_apply', '生成优化/补充用例', msg.caseReview?.summary || '');
+      const r = await api.caseReviewApply(project, items, msg._llmSnapshot, { title: '用例评审优化', taskId: applyTid });
+      trackEnd(applyTid, 'done', `已生成 ${r.case_count ?? items.length} 条用例`);
+      mutateMsgByPredicate(chatId, m => m._caseReviewKey === rvKey, {
+        _caseReviewApplying: false,
+        caseReviewResult: { output_file: r.output_file, case_count: r.case_count },
+        artifact: { kind: 'testcase', filename: r.output_file, outputFile: r.output_file },
+      });
+      api.listOutputs(project)
+        .then(rs => setOutputItems(rs.outputs || []))
+        .catch(() => {});
+      setLast({ kind: 'testcase', payload: { mode: 'testcase', output_file: r.output_file, data: { cases: r.cases } }, savedAt: Date.now() });
+    } catch (e) {
+      trackEnd(applyTid, 'failed', e.message || String(e));
+      mutateMsgByPredicate(chatId, m => m._caseReviewKey === rvKey, {
+        _caseReviewApplying: false,
+        _caseReviewError: e.message || String(e),
+      });
+    }
+    setBusy(false);
+  }
+
+  // 批次下载（bug单#3验收：合并文件与 zip 均需先弹命名框；fmt=xmind 为 bug单#15）
+  function handleBatchDownload(manifest, fmt) {
+    const fname = fmt === 'zip'
+      ? `${manifest.batch_name}.zip`
+      : fmt === 'xmind'
+        ? `${manifest.batch_name}.xmind`
+        : (manifest.kind === 'testcase' ? `${manifest.batch_name}.xlsx` : `${manifest.batch_name}.md`);
+    requestExportName(fname, async (name) => {
+      try {
+        await api.batchDownload(project, manifest.batch_id, fmt, name);
+      } catch (e) {
+        alert('下载失败：' + (e.message || e));
+      }
+    });
   }
 
   async function handleBatchPreviewUnit(manifest, unit) {
@@ -932,7 +1382,7 @@ export default function Chat() {
     if (id === activeId) {
       const sameMode = [...next]
         .filter(c => normalizeChatMode(c.mode) === targetMode)
-        .sort((a, b) => ((b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)));
+        .sort((a, b) => (chatSortKey(b) - chatSortKey(a)));
       if (sameMode.length > 0) {
         chatsApi.save(next);
         setSelectedMode(targetMode);
@@ -962,7 +1412,7 @@ export default function Chat() {
     if (active && active.messages.length === 0 && normalizeChatMode(active.mode) === nextMode) return;
     const existing = chats
       .filter(c => normalizeChatMode(c.mode) === nextMode)
-      .sort((a, b) => ((b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)));
+      .sort((a, b) => (chatSortKey(b) - chatSortKey(a)));
     if (existing.length > 0) {
       chatsApi.setActive(existing[0].id);
     } else {
@@ -1095,11 +1545,34 @@ export default function Chat() {
   }, [viewerImage]);
 
   async function send() {
+    if (busy || !chatsApi.ready) return;
     if (!project) { alert('请先选择项目'); return; }
     if (!active) { createNew(); return; }
-    if (!input.trim() && selectedImages.length === 0) return;
+    // bug单#12验收③：评审模式下输入可为空，但三个下拉不能全为空（且需能解析出评审对象）
+    const picksCount = mode === 'case_review'
+      ? filePicks.docs.length + filePicks.xmind.length + filePicks.cases.length
+      : 0;
+    if (!input.trim() && selectedImages.length === 0 && picksCount === 0) return;
     if (!llm.api_key) { alert('请先在「设置」填写 API Key'); return; }
     const q = input.trim();
+    // bug单#30：文件下拉选择（各模式按 PICKER_MODES 出组）与 @ 引用合并去重；
+    // 评审模式仍要求解析出评审对象（在写入用户消息前拦截），生成类模式不选行为不变。
+    const pickMentions = (PICKER_MODES[mode] || []).flatMap(g => filePicks[g] || []);
+    const mergedMentions = dedupeMentions([...extractMentions(q), ...pickMentions]);
+    if (mode === 'case_review') {
+      if (mergedMentions.length === 0) {
+        alert('请先在聊天框上方选择 需求文档 / Xmind / 测试用例（可多选），或用 @ 引用要评审的用例文件。');
+        return;
+      }
+      // 验收③：评审必须有评审对象——需求文档/Xmind 仅作参考资料，需至少选择一个测试用例
+      const hasCase = mergedMentions.some(
+        m => m.type === 'legacy_case' || (m.type === 'output' && m.kind === 'testcase'),
+      );
+      if (!hasCase) {
+        alert('请再选择要评审的测试用例（历史用例或输出的测试用例）——需求文档与 Xmind 仅作为评审参考。');
+        return;
+      }
+    }
     const imgs = [...selectedImages];
     setInput('');
     setSelectedImages([]);
@@ -1121,24 +1594,28 @@ export default function Chat() {
       imgs.forEach(img => URL.revokeObjectURL(img.previewUrl));
     }
 
-    const content = q || (imageUrls.length > 0 ? '[图片]' : '');
+    const content = q
+      || (imageUrls.length > 0 ? '[图片]' : '')
+      || (mode === 'case_review' ? '（开始用例评审）' : '');
     const history = buildChatHistory(active.messages);
-    const msgUser = { role: 'user', content, images: imageUrls.length > 0 ? imageUrls : undefined };
+    const msgUser = { role: 'user', content, ts: Date.now(), images: imageUrls.length > 0 ? imageUrls : undefined };
     const isFirstMsg = active.messages.length === 0;
 
     // 1) persist user message immediately, then work off the snapshot
     //    (avoid reading stale `chats` via closure in the later updateActive call)
-    const chatsAfterUser = chats.map(c => c.id === active.id ? ({
+    const sessions = active === emptySession ? [active, ...chats] : chats;
+    const chatsAfterUser = sessions.map(c => c.id === active.id ? ({
       ...c,
       messages: [...c.messages, msgUser],
       title: isFirstMsg ? smartTitle(q) : c.title,
       updatedAt: Date.now(),
     }) : c);
     chatsApi.save(chatsAfterUser);
+    if (workbenchMode && activeId !== active.id) chatsApi.setActive(active.id);
     setBusy(true);
     const sendStart = performance.now();
 
-    const mentions = extractMentions(q);
+    const mentions = mergedMentions;
     const useStream = getStreamOutput();
 
     // 辅助函数：原地更新最后一条 AI 消息
@@ -1159,21 +1636,25 @@ export default function Chat() {
     // augment 模式不走流式
     if (mode === 'augment') {
       let msgAI;
+      let augTid = '';
       try {
         let displayText;
         if (imageUrls.length > 0) {
           displayText = '信息补充模式暂不支持图片分析，图片已保存但未用于记忆融合。';
         } else {
-          const r = await api.augmentMemory(project, q, llm, '');
+          augTid = trackTask('augment', 'AI 引用补充', q);
+          const r = await api.augmentMemory(project, q, llm, '', augTid);
+          trackEnd(augTid, 'done', '补充信息已融合进系统记忆');
           displayText =
             `已将补充信息融合进系统记忆。\n` +
             `• 字符数：${r.info_chars}\n` +
             `• memory.md：${r.memory_md_path}\n\n` +
             `可在「记忆面板」查看合并后的索引。`;
         }
-        msgAI = { role: 'assistant', content: displayText };
+        msgAI = { role: 'assistant', content: displayText, ts: Date.now() };
       } catch (e) {
-        msgAI = { role: 'assistant', content: '错误：' + (e.message || e) };
+        trackEnd(augTid, 'failed', e.message || String(e));
+        msgAI = { role: 'assistant', content: '错误：' + (e.message || e), ts: Date.now() };
       }
       const chatsAfterAI = chatsAfterUser.map(c => c.id === active.id ? ({
         ...c, messages: [...c.messages, msgAI], updatedAt: Date.now(),
@@ -1187,45 +1668,121 @@ export default function Chat() {
     // 仅当用户勾选「AI 分模块」开关时启用；否则走下面的直生成（流式或非流式）
     if ((mode === 'testcase' || mode === 'xmind') && aiSplitEnabled) {
       const batchKey = `batch_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const placeholderMsg = {
-        role: 'assistant', content: '', _batchKey: batchKey, _batchSplitting: true,
+      // bug单#9.1：xmind 且勾选「需求分析」时，AI 先出需求大纲，人工确认后再分模块
+      const wantOutline = mode === 'xmind' && reqOutlineEnabled;
+      const batchCtx = {
+        question: q, kind: mode, llmSnapshot: llm,
+        mentions: mentions || null, images: imageUrls.length > 0 ? imageUrls : null,
       };
-      let chatsWithPlaceholder = chatsAfterUser.map(c => c.id === active.id ? ({
+      const placeholderMsg = {
+        role: 'assistant', content: '', ts: Date.now(), _batchKey: batchKey,
+        _batchCtx: batchCtx,
+        ...(wantOutline ? { _outlinePending: true } : { _batchSplitting: true }),
+      };
+      const chatsWithPlaceholder = chatsAfterUser.map(c => c.id === active.id ? ({
         ...c, messages: [...c.messages, placeholderMsg], updatedAt: Date.now(),
       }) : c);
       chatsApi.save(chatsWithPlaceholder);
 
-      try {
-        const draft = await api.batchSplit(project, q, mode, llm, {
-          mentions: mentions || null,
-          images: imageUrls.length > 0 ? imageUrls : null,
-          target_cases_per_unit: 50,
-        });
-        mutateMsgByPredicate(active.id, m => m._batchKey === batchKey, {
-          _batchSplitting: false,
-          batchDraft: {
-            question: q,
-            kind: mode,
-            units: draft.units || [],
-            rationale: draft.rationale || '',
-            fallback: !!draft.fallback,
-            llmSnapshot: llm,
+      if (!wantOutline) {
+        let splitTid = '';
+        try {
+          splitTid = trackTask('split', 'AI 拆分模块', q);
+          const draft = await api.batchSplit(project, q, mode, llm, {
             mentions: mentions || null,
             images: imageUrls.length > 0 ? imageUrls : null,
+            target_cases_per_unit: 50,
+          });
+          trackEnd(splitTid, 'done', '模块拆分完成，待人工确认');
+          mutateMsgByPredicate(active.id, m => m._batchKey === batchKey, {
+            _batchSplitting: false,
+            batchDraft: {
+              question: q,
+              kind: mode,
+              units: draft.units || [],
+              rationale: draft.rationale || '',
+              fallback: !!draft.fallback,
+              llmSnapshot: llm,
+              mentions: mentions || null,
+              images: imageUrls.length > 0 ? imageUrls : null,
+              outline: '',
+              reviewWanted: unitReviewEnabled,
+            },
+          });
+          // title fallback if first message
+          if (isFirstMsg) {
+            const arr = JSON.parse(localStorage.getItem(`casemind.chats.${project}`) || '[]');
+            const updated = arr.map(c => c.id === active.id ? ({
+              ...c, title: smartTitle(q),
+            }) : c);
+            localStorage.setItem(`casemind.chats.${project}`, JSON.stringify(updated));
+            window.dispatchEvent(new Event('casemind:chats'));
+          }
+        } catch (e) {
+          trackEnd(splitTid, 'failed', e.message || String(e));
+          mutateMsgByPredicate(active.id, m => m._batchKey === batchKey, {
+            _batchSplitting: false, _batchError: e.message || String(e),
+          });
+        }
+        setBusy(false);
+        return;
+      }
+
+      // 需要大纲：AI 出大纲 → 停在确认卡（handleOutlineConfirm 接续分模块）
+      let outlineTid = '';
+      try {
+        outlineTid = trackTask('req_outline', '生成需求大纲', q);
+        const r = await api.batchReqOutline(project, q, mode, llm, {
+          mentions: mentions || null,
+          images: imageUrls.length > 0 ? imageUrls : null,
+          taskId: outlineTid,
+        });
+        trackEnd(outlineTid, 'done', '需求大纲已生成，待人工确认');
+        mutateMsgByPredicate(active.id, m => m._batchKey === batchKey, {
+          _outlinePending: false,
+          reqOutline: r.outline || '',
+        });
+      } catch (e) {
+        trackEnd(outlineTid, 'failed', e.message || String(e));
+        mutateMsgByPredicate(active.id, m => m._batchKey === batchKey, {
+          _outlinePending: false, _outlineError: e.message || String(e),
+        });
+      }
+      setBusy(false);
+      return;
+    }
+
+    // 用例评审模式（bug单#12）：@引用/下拉选择用例 → AI 逐条评审 → 用户确认 → 仅生成优化/补充用例
+    if (mode === 'case_review') {
+      const rvKey = `crv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const placeholderMsg = {
+        role: 'assistant', content: '', ts: Date.now(), _caseReviewKey: rvKey,
+        _caseReviewRunning: true, _llmSnapshot: llm,
+      };
+      chatsApi.save(chatsAfterUser.map(c => c.id === active.id ? ({
+        ...c, messages: [...c.messages, placeholderMsg], updatedAt: Date.now(),
+      }) : c));
+      let crTid = '';
+      try {
+        crTid = trackTask('case_review', '用例评审', q);
+        const r = await api.caseReviewAnalyze(project, q, llm, { mentions: mergedMentions, taskId: crTid });
+        trackEnd(crTid, 'done',
+          `评审完成，发现 ${(r.problems || []).length} 个问题`);
+        mutateMsgByPredicate(active.id, m => m._caseReviewKey === rvKey, {
+          _caseReviewRunning: false,
+          caseReview: {
+            summary: r.summary || '',
+            problems: r.problems || [],
+            sources: r.sources || [],
+            case_count: r.case_count || 0,
+            chunk_count: r.chunk_count || 1,
+            failed_chunks: r.failed_chunks || 0,
           },
         });
-        // title fallback if first message
-        if (isFirstMsg) {
-          const arr = JSON.parse(localStorage.getItem(`casemind.chats.${project}`) || '[]');
-          const updated = arr.map(c => c.id === active.id ? ({
-            ...c, title: smartTitle(q),
-          }) : c);
-          localStorage.setItem(`casemind.chats.${project}`, JSON.stringify(updated));
-          window.dispatchEvent(new Event('casemind:chats'));
-        }
       } catch (e) {
-        mutateMsgByPredicate(active.id, m => m._batchKey === batchKey, {
-          _batchSplitting: false, _batchError: e.message || String(e),
+        trackEnd(crTid, 'failed', e.message || String(e));
+        mutateMsgByPredicate(active.id, m => m._caseReviewKey === rvKey, {
+          _caseReviewRunning: false, _caseReviewError: e.message || String(e),
         });
       }
       setBusy(false);
@@ -1236,7 +1793,7 @@ export default function Chat() {
     if (useStream) {
       // 插入占位 AI 消息
       const placeholderMsg = {
-        role: 'assistant', content: '', thinking: '',
+        role: 'assistant', content: '', ts: Date.now(), thinking: '',
         sources: [], elapsedMs: 0, _streaming: true,
       };
       let chatsWithPlaceholder = chatsAfterUser.map(c => c.id === active.id ? ({
@@ -1246,6 +1803,11 @@ export default function Chat() {
 
       let streamThinking = '';
       let streamAnswer = '';
+      let streamNotices = [];  // bug单#29：图片识别模型自动切换提示
+
+      // 任务中心登记（bug单#22）：qa/chat 等短任务也显示，完成/失败/停止都会更新卡片
+      const streamTid = trackTask(mode, CHAT_MODE_LABELS[mode] || mode, q);
+      streamTaskIdRef.current = streamTid;
 
       const controller = api.queryStream(
         project, q, mode, llm, null, history, mentions,
@@ -1259,6 +1821,10 @@ export default function Chat() {
             streamAnswer += text;
             updateLastMsg({ content: streamAnswer, thinking: streamThinking, _streaming: true });
           },
+          onNotice(text) {
+            streamNotices = [...streamNotices, text];
+            updateLastMsg({ content: streamAnswer, thinking: streamThinking, notices: streamNotices, _streaming: true });
+          },
           onDone(result) {
             const elapsedMs = Math.round(performance.now() - sendStart);
             const artifact = artifactFromResult(result);
@@ -1269,6 +1835,7 @@ export default function Chat() {
               : isArtifactMode
                 ? ''
                 : (streamAnswer || result?.answer || '');
+            const notices = streamNotices.length ? streamNotices : (result?.llm_notices || []);
             updateLastMsg({
               content: finalContent,
               thinking: streamThinking,
@@ -1276,6 +1843,7 @@ export default function Chat() {
               artifact,
               summary,
               elapsedMs,
+              ...(notices.length ? { notices } : {}),
               _streaming: false,
             });
 
@@ -1291,16 +1859,24 @@ export default function Chat() {
 
             setBusy(false);
             streamCtrlRef.current = null;
+            trackEnd(streamTid, 'done',
+              mode === 'req_analysis' ? '需求分析完成' : '生成完成');
+            streamTaskIdRef.current = null;
           },
           onError(err) {
             updateLastMsg({
               content: '错误：' + (err.message || String(err)),
-              thinking: streamThinking, _streaming: false,
+              thinking: streamThinking,
+              ...(streamNotices.length ? { notices: streamNotices } : {}),
+              _streaming: false,
             });
             setBusy(false);
             streamCtrlRef.current = null;
+            trackEnd(streamTid, 'failed', err.message || String(err));
+            streamTaskIdRef.current = null;
           },
-        }
+        },
+        streamTid
       );
       streamCtrlRef.current = controller;
       return;
@@ -1308,10 +1884,12 @@ export default function Chat() {
 
     // 非流式模式
     let msgAI;
+    let nsTid = '';
     try {
       let r, displayText = '', thinking = '', sources = [], artifact = null, summary = null;
+      nsTid = trackTask(mode, CHAT_MODE_LABELS[mode] || mode, q);
       if (mode === 'req_analysis') {
-        r = await api.query(project, q, mode, llm, null, history, mentions, imageUrls.length > 0 ? imageUrls : null);
+        r = await api.query(project, q, mode, llm, null, history, mentions, imageUrls.length > 0 ? imageUrls : null, nsTid);
         const analysisData = r.data || {};
         setLastAnalysis(analysisData);
         displayText = `__REQ_ANALYSIS__${JSON.stringify(analysisData)}`;
@@ -1319,7 +1897,7 @@ export default function Chat() {
         summary = summaryFromResult(r);
         setLast({ kind: 'req_analysis', payload: r, savedAt: Date.now() });
       } else {
-        r = await api.query(project, q, mode, llm, null, history, mentions, imageUrls.length > 0 ? imageUrls : null);
+        r = await api.query(project, q, mode, llm, null, history, mentions, imageUrls.length > 0 ? imageUrls : null, nsTid);
         sources = r.sources || [];
         artifact = artifactFromResult(r);
         summary = summaryFromResult(r);
@@ -1339,9 +1917,13 @@ export default function Chat() {
         }
       }
       const elapsedMs = Math.round(performance.now() - sendStart);
-      msgAI = { role: 'assistant', content: displayText, sources, thinking, artifact, summary, elapsedMs };
+      const nsNotices = (r?.llm_notices || []).length ? r.llm_notices : undefined;  // bug单#29
+      msgAI = { role: 'assistant', content: displayText, sources, thinking, artifact, summary, elapsedMs, ...(nsNotices ? { notices: nsNotices } : {}), ts: Date.now() };
+      trackEnd(nsTid, 'done',
+        mode === 'req_analysis' ? '需求分析完成' : '生成完成');
     } catch (e) {
-      msgAI = { role: 'assistant', content: '错误：' + (e.message || e) };
+      trackEnd(nsTid, 'failed', e.message || String(e));
+      msgAI = { role: 'assistant', content: '错误：' + (e.message || e), ts: Date.now() };
     }
 
     // append AI message onto the *post-user* snapshot, not the stale closure
@@ -1356,9 +1938,9 @@ export default function Chat() {
     setBusy(false);
   }
 
-  async function handleDownloadPDF(artifact = null, analysisData = null) {
+  async function handleDownloadPDF(artifact = null, analysisData = null, exportName = null) {
     if (artifact?.pdfFilename || (artifact?.kind === 'req_analysis' && artifact?.filename)) {
-      await api.downloadOutput(project, 'req_analysis', artifact.pdfFilename || artifact.filename);
+      await api.downloadOutput(project, 'req_analysis', artifact.pdfFilename || artifact.filename, exportName || undefined);
       return;
     }
     const data = analysisData || lastAnalysis;
@@ -1379,7 +1961,7 @@ export default function Chat() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = result.filename || `需求分析报告_${project}.pdf`;
+      a.download = exportName || result.filename || `需求分析报告_${project}.pdf`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -1388,109 +1970,106 @@ export default function Chat() {
   }
 
   const chatGroups = groupChatsByMode(chats);
-  const selectedGroup = chatGroups.find(g => g.key === selectedMode) || chatGroups[0];
+  const selectedGroup = chatGroups.find(g => g.key === mode) || chatGroups[0];
   const modeIcons = {
-    qa: 'help',
-    chat: 'chat',
-    testcase: 'fact_check',
-    xmind: 'account_tree',
-    req_analysis: 'assignment',
-    augment: 'add_notes',
+    qa: CircleHelp,
+    chat: MessageSquare,
+    testcase: ClipboardCheck,
+    xmind: Network,
+    req_analysis: FileSearch,
+    augment: ListPlus,
+    case_review: BookOpen,
   };
 
-  const renderChatItem = (c) => (
-    <div
-      key={c.id}
-      className={`chat-item ${c.id === activeId ? 'active' : ''}`}
-      onClick={() => {
-        setSelectedMode(normalizeChatMode(c.mode));
-        chatsApi.setActive(c.id);
-      }}
-    >
-      <div className="chat-item-title">{c.title || '新对话'}</div>
-      <div className="chat-item-meta">
-        {modeLabel(c.mode)}
-        <span className="muted"> · {c.messages.length} 条</span>
-      </div>
+  const renderChatItem = c => (
+    <div key={c.id} className={'chat-item' + (c.id === activeId ? ' active' : '')}>
+      <button className="chat-item-title ui-title-button" type="button" aria-pressed={c.id === activeId}
+        aria-label={c.title || '新对话'} title={c.title || '新对话'} onClick={() => {
+          setSelectedMode(normalizeChatMode(c.mode));
+          chatsApi.setActive(c.id);
+          setHistoryOpen(false);
+          if (historyToggle.current?.getClientRects().length) historyToggle.current.focus({ preventScroll: true });
+        }}>
+        <span>{c.title || '新对话'}</span>
+        <span className="chat-item-meta"><span>{c.messages.length} 条消息</span><span>{fmtChatLastTime(chatSortKey(c))}</span></span>
+      </button>
       <div className="chat-item-actions">
-        <button className="icon-btn" onClick={(e) => { e.stopPropagation(); renameChat(c.id); }} title="重命名">
-          <span className="mi" style={{ fontSize: 14 }}>edit</span>
+        <button type="button" className="icon-btn" onClick={() => renameChat(c.id)} title="重命名" aria-label={'重命名 ' + (c.title || '新对话')}>
+          <span className="mi" aria-hidden="true">edit</span>
         </button>
-        <button className="icon-btn" onClick={(e) => { e.stopPropagation(); removeChat(c.id); }} title="删除">
-          <span className="mi" style={{ fontSize: 14 }}>close</span>
+        <button type="button" className="icon-btn" onClick={() => removeChat(c.id)} title="删除" aria-label={'删除 ' + (c.title || '新对话')}>
+          <span className="mi" aria-hidden="true">close</span>
         </button>
       </div>
     </div>
   );
   return (
-    <div className="chat-layout">
+    <div className={workbenchMode ? 'chat-workspace' : 'chat-workspace chat-page'}>
+      {!workbenchMode && <>
+        <PageHeader title="AI 对话" subtitle="引用项目资料提问、分析需求或生成测试用例。"
+          actions={<button className="btn-primary" type="button" onClick={createNew} disabled={!chatsApi.ready}><Plus size={17} aria-hidden="true" />新建对话</button>} />
+        <SectionNav label="对话模式" value={mode} onChange={selectMode}
+          sections={chatGroups.map(group => ({ id: group.key, label: group.label, icon: modeIcons[group.key] }))} />
+        <button type="button" className="ui-button chat-history-toggle" ref={historyToggle} aria-expanded={historyOpen} aria-controls="chat-history" onClick={() => setHistoryOpen(open => !open)}>
+          <History size={16} aria-hidden="true" />会话历史 <span>{selectedGroup.items.length}</span><ChevronDown size={15} aria-hidden="true" />
+        </button>
+      </>}
+      <div className="chat-layout">
       {error && (
-        <div className="card" style={{ borderColor: '#cf6679', background: 'rgba(207,102,121,0.1)', marginBottom: 16 }}>
-          <p style={{ color: '#cf6679', margin: 0 }}>
+        <div className="card" style={{ borderColor: 'var(--c-bad-strong)', background: 'rgba(var(--c-bad-strong-rgb),0.1)', marginBottom: 16 }}>
+          <p style={{ color: 'var(--c-bad-strong)', margin: 0 }}>
             <span className="mi" style={{ verticalAlign: -2, marginRight: 6 }}>error</span>
             {error}
           </p>
           <button className="ghost" onClick={() => setError(null)} style={{ marginTop: 8 }}>关闭</button>
         </div>
       )}
-      <aside className="chat-list">
-        <div className="chat-mode-rail">
-          {chatGroups.map(g => (
-            <button
-              key={g.key}
-              className={`chat-mode-item ${selectedMode === g.key ? 'active' : ''}`}
-              onClick={() => selectMode(g.key)}
-              title={g.label}
-            >
-              <span className="mi">{modeIcons[g.key]}</span>
-              <span className="chat-mode-label">{g.label}</span>
-              <span className="chat-mode-count">{g.items.length}</span>
-            </button>
-          ))}
-        </div>
+      {!workbenchMode && <aside id="chat-history" className="chat-list" data-open={historyOpen} aria-label="会话历史">
+        <header className="chat-sidebar-heading"><History size={17} aria-hidden="true" /><h2>会话历史</h2><span>{selectedGroup.items.length}</span></header>
         <div className="chat-session-pane">
-          <div className="chat-list-title">
-            <span>{selectedGroup?.label || '问答'}</span>
-            <button className="icon-btn" onClick={createNew} title="新对话">
-              <span className="mi">edit_square</span>
-            </button>
-          </div>
-          {selectedGroup?.items.length === 0 ? (
+          {selectedGroup.items.length === 0 ? (
             <div className="chat-empty-state">
-              <span className="mi">forum</span>
-              <p>暂无会话</p>
-              <button className="ghost" onClick={createNew}>新建对话</button>
+              <MessageSquare size={22} aria-hidden="true" />
+              <p>此模式暂无会话</p>
             </div>
-          ) : (
-            selectedGroup.items.map(renderChatItem)
-          )}
+          ) : selectedGroup.items.map(renderChatItem)}
         </div>
-      </aside>
+      </aside>}
 
-      <div>
-        <div className="page-head" style={{ marginBottom: 16 }}>
-          <div>
-            <div className="page-title" style={{ fontSize: 24 }}>
-              AI 对话
-              <span className="badge-pro" style={{ marginLeft: 8 }}>{project || '未选择项目'}</span>
-            </div>
-            <div className="page-sub">自动附带当前项目记忆 + 向量检索 + 本会话历史。</div>
-          </div>
-        </div>
-
+      <div className="chat-main ui-panel">
+        {workbenchMode && <div className="knowledge-chat-sessions">
+          <label className="knowledge-field">当前会话
+            <select aria-label="选择会话" value={active?.id || ''} disabled={busy || !selectedGroup.items.length || !chatsApi.ready} onChange={e => chatsApi.setActive(e.target.value)}>
+              {!selectedGroup.items.length && <option value={active?.id || ''}>新对话</option>}
+              {selectedGroup.items.map(chat => <option key={chat.id} value={chat.id}>{chat.title || '新对话'}</option>)}
+            </select>
+          </label>
+          <button className="ui-button" type="button" disabled={busy || !chatsApi.ready} onClick={createNew}>新建对话</button>
+        </div>}
+        {!workbenchMode && <PanelHeading title={active?.title || '新对话'} actions={<span className="ui-pill" data-tone="violet">{selectedGroup.label}</span>} />}
+        {workbenchMode && <hr className="ui-divider" />}
         <div
           ref={scrollRef}
-          className="card"
+          onScroll={event => {
+            if (workbenchMode) return;
+            const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+            followLatest.current = scrollHeight - scrollTop - clientHeight < 32;
+          }}
+          hidden={Boolean(workbenchMode && !active?.messages.length && !busy)}
+          className="chat-transcript"
+          role={!workbenchMode ? 'region' : undefined}
+          aria-label={!workbenchMode ? '对话消息' : undefined}
+          tabIndex={!workbenchMode && active?.messages.length > 0 ? 0 : undefined}
           style={{
             display: 'flex', flexDirection: 'column', gap: 16,
-            maxHeight: 'calc(100vh - 340px)', overflow: 'auto',
-            padding: 24,
+            overflow: 'auto',
           }}
         >
           {(!active || active.messages.length === 0) && (
-            <p className="muted" style={{ textAlign: 'center', padding: '40px 0' }}>
-              输入你的问题，例如：&quot;登录模块有哪些测试用例？&quot;
-            </p>
+            <div className="chat-start">
+              <Glyph icon={Sparkles} tone="violet" />
+              <p>{project ? '输入内容，开始当前模式的对话。' : '请选择项目后开始对话。'}</p>
+            </div>
           )}
           {active?.messages.map((m, i) => {
             const isReqAnalysis = typeof m.content === 'string' && m.content.startsWith('__REQ_ANALYSIS__');
@@ -1505,7 +2084,8 @@ export default function Chat() {
             const hasImages = m.images && m.images.length > 0;
             return (
             <div key={i} className={`bubble ${m.role === 'assistant' ? 'ai' : 'user'}`}>
-              {m.role === 'assistant' && <ThinkingBlock text={m.thinking} elapsedMs={m.elapsedMs} streaming={m._streaming} />}
+              {!workbenchMode && m.role === 'assistant' && <div className="chat-message-author"><Sparkles size={15} aria-hidden="true" />AI 助手</div>}
+              {m.role === 'assistant' && <ThinkingBlock text={m.thinking} streaming={m._streaming} />}
               {/* 用户消息中的图片 */}
               {hasImages && (
                 <div className="message-images">
@@ -1522,18 +2102,69 @@ export default function Chat() {
                 </div>
               )}
               {isReqAnalysis && analysisData ? (
-                <ReqAnalysisCard data={analysisData} onDownloadPDF={() => handleDownloadPDF(m.artifact, analysisData)} />
+                <ReqAnalysisCard
+                  data={analysisData}
+                  onDownloadPDF={() => new Promise(resolve => {
+                    const def = m.artifact?.pdfFilename || `需求分析报告_${project}.pdf`;
+                    // 确认后下载；取消时也要 resolve，否则卡片上的"生成中…"会卡住
+                    requestExportName(def, async (name) => {
+                      try { await handleDownloadPDF(m.artifact, analysisData, name); }
+                      catch (e) { alert('PDF 下载失败：' + (e.message || e)); }
+                      resolve();
+                    }, resolve);
+                  })}
+                />
+              ) : m._outlinePending ? (
+                <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+                  <span className="mi" style={{ color: 'var(--c-primary)', animation: 'pulse 1.4s infinite' }}>article</span>
+                  <span className="muted">AI 正在分析需求，生成需求大纲…</span>
+                </div>
+              ) : m._outlineError && !m.reqOutline ? (
+                <div className="err">需求大纲生成失败：{m._outlineError}</div>
+              ) : m.reqOutline && !m._outlineDone ? (
+                <ReqOutlineCard
+                  outline={m.reqOutline}
+                  disabled={busy}
+                  onConfirm={(text) => handleOutlineConfirm(active.id, m._batchKey, text)}
+                  onCancel={() => handleOutlineCancel(active.id, m._batchKey)}
+                />
               ) : m._batchSplitting ? (
                 <div className="row" style={{ gap: 8, alignItems: 'center' }}>
-                  <span className="mi" style={{ color: '#cfbcff', animation: 'pulse 1.4s infinite' }}>auto_awesome</span>
+                  <span className="mi" style={{ color: 'var(--c-primary)', animation: 'pulse 1.4s infinite' }}>auto_awesome</span>
                   <span className="muted">AI 正在拆分模块…</span>
                 </div>
               ) : m._batchError && !m.batchDraft && !m.batchManifest ? (
                 <div className="err">批量生成失败：{m._batchError}</div>
+              ) : m._reviewRunning ? (
+                <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+                  <span className="mi" style={{ color: 'var(--c-warn)', animation: 'pulse 1.4s infinite' }}>rate_review</span>
+                  <span className="muted">AI 正在评审模块拆分方案…</span>
+                </div>
+              ) : m._optimizing ? (
+                <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+                  <span className="mi" style={{ color: 'var(--c-primary)', animation: 'pulse 1.4s infinite' }}>auto_fix_high</span>
+                  <span className="muted">正在按评审意见重新优化模块…</span>
+                </div>
+              ) : m.batchReview && !m._reviewDone ? (
+                <>
+                  {m._reviewError && (
+                    <div className="err" style={{ marginBottom: 8 }}>{m._reviewError}</div>
+                  )}
+                  <UnitReviewCard
+                    review={m.batchReview}
+                    disabled={busy}
+                    onConfirm={(text) => handleReviewConfirm(active.id, m._batchKey, text)}
+                    onSkip={() => handleReviewSkip(active.id, m._batchKey)}
+                    onCancel={() => handleReviewCancel(active.id, m._batchKey)}
+                  />
+                </>
               ) : m.batchDraft ? (
                 <UnitDraftCard
+                  key={m._reviewDone ? 'units-optimized' : 'units-draft'}
                   draft={m.batchDraft}
                   disabled={busy}
+                  reviewMode={!!m.batchDraft.reviewWanted && !m._reviewDone}
+                  optimized={!!m._reviewDone}
                   onConfirm={(units, opts) => handleBatchConfirm(active.id, m._batchKey, units, opts)}
                   onCancel={() => handleBatchCancel(active.id, m._batchKey)}
                 />
@@ -1550,14 +2181,57 @@ export default function Chat() {
                   manifest={m.batchManifest}
                   onDownload={(fmt) => handleBatchDownload(m.batchManifest, fmt)}
                   onPreviewUnit={(u) => handleBatchPreviewUnit(m.batchManifest, u)}
+                  onRetry={() => handleBatchRetry(active.id, m._batchKey, m.batchManifest)}
+                  interrupted={!!m._batchInterrupted}
                 />
+              ) : m._caseReviewRunning ? (
+                <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+                  <span className="mi" style={{ color: 'var(--c-info)', animation: 'pulse 1.4s infinite' }}>fact_check</span>
+                  <span className="muted">AI 正在逐条评审用例…</span>
+                </div>
+              ) : m._caseReviewError && !m.caseReview ? (
+                <div className="err">用例评审失败：{m._caseReviewError}</div>
+              ) : m.caseReview ? (
+                <>
+                  {m._caseReviewError && (
+                    <div className="err" style={{ marginBottom: 8 }}>生成优化用例失败：{m._caseReviewError}</div>
+                  )}
+                  <CaseReviewCard
+                    project={project}
+                    data={m.caseReview}
+                    result={m.caseReviewResult || null}
+                    disabled={busy}
+                    onConfirm={(items) => handleCaseReviewApply(active.id, m._caseReviewKey, items)}
+                  />
+                </>
               ) : m.summary && (m.summary.kind === 'testcase' || m.summary.kind === 'xmind') ? (
                 <ArtifactSummaryCard summary={m.summary} />
               ) : (
                 <div>{displayContent}</div>
               )}
-              {!isReqAnalysis && !m.batchDraft && !m.batchManifest && <ArtifactActions project={project} artifact={m.artifact} />}
+              {!isReqAnalysis && !m.batchDraft && !m.batchManifest && !m.reqOutline && !m.batchReview
+                && (!m.caseReview || m.caseReviewResult)
+                && <ArtifactActions project={project} artifact={m.artifact} />}
               {m.role === 'assistant' && <CitationBlock sources={m.sources} />}
+              {(m.ts || (m.role === 'assistant' && !m._streaming && m.elapsedMs > 0) || (m.notices || []).length > 0) && (
+                <div className="msg-meta">
+                  {(m.notices || []).length > 0 && (
+                    <span style={{ color: 'var(--c-info)' }}>
+                      {(m.notices || []).map((n, i) => (
+                        <span key={i} style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                          {i > 0 && ' · '}
+                          <span className="mi" style={{ fontSize: 12, verticalAlign: -2 }}>swap_horiz</span>
+                          {n}
+                        </span>
+                      ))}
+                      {m.ts || (m.role === 'assistant' && !m._streaming && m.elapsedMs > 0) ? ' · ' : ''}
+                    </span>
+                  )}
+                  {m.ts ? fmtMsgTime(m.ts) : ''}
+                  {m.role === 'assistant' && !m._streaming && m.elapsedMs > 0
+                    ? `${m.ts ? ' · ' : ''}耗时 ${fmtDuration(m.elapsedMs)}` : ''}
+                </div>
+              )}
             </div>
             );
           })}
@@ -1565,17 +2239,22 @@ export default function Chat() {
             const last = active?.messages?.[active.messages.length - 1];
             if (last?._streaming) return false;
             if (last?._batchSplitting || last?._batchRunning || last?.batchDraft || last?.batchManifest) return false;
+            if (last?._outlinePending || last?._reviewRunning || last?._optimizing) return false;
+            if (last?._caseReviewRunning || last?._caseReviewApplying) return false;
+            if (last?.reqOutline && !last?._outlineDone) return false;
+            if (last?.batchReview && !last?._reviewDone) return false;
+            if (last?.caseReview && !last?.caseReviewResult) return false;
             return true;
           })() && (
             <div className="bubble ai" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <span className="mi" style={{ color: '#cfbcff', animation: 'pulse 1.4s infinite' }}>auto_awesome</span>
+              <span className="mi" style={{ color: 'var(--c-primary)', animation: 'pulse 1.4s infinite' }}>auto_awesome</span>
               <span className="muted">{mode === 'req_analysis' ? '正在分析需求文档…' : mode === 'chat' ? '正在生成回答…' : '正在检索并生成回答…'}</span>
             </div>
           )}
         </div>
 
         <div
-          className={`card image-upload-area ${isDragOver ? 'drag-over' : ''}`}
+          className={`card image-upload-area chat-composer ${isDragOver ? 'drag-over' : ''}`}
           style={{ marginTop: 16, position: 'relative' }}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
@@ -1590,6 +2269,22 @@ export default function Chat() {
             style={{ display: 'none' }}
             onChange={handleFileSelect}
           />
+          {/* bug单#12验收③ + #30：聊天框上方的文件引用下拉（各模式按 PICKER_MODES 出组） */}
+          {(PICKER_MODES[mode] || []).length > 0 && (
+            <FilePickers
+              groups={(PICKER_MODES[mode] || []).map(k => FILE_PICKER_GROUPS[k])}
+              sources={filePickerSources}
+              picks={filePicks}
+              onToggle={toggleFilePick}
+              onClearGroup={(g) => setFilePicks(prev => ({ ...prev, [g]: [] }))}
+              openKey={pickerMenuOpen}
+              onOpenChange={setPickerMenuOpen}
+              busy={busy}
+              hint={mode === 'case_review'
+                ? '三类可任意组合（可多选/单选），至少选其一；输入框可留空。'
+                : undefined}
+            />
+          )}
           {/* 图片预览列表 */}
           {selectedImages.length > 0 && (
             <div className="image-preview-list">
@@ -1609,29 +2304,33 @@ export default function Chat() {
           )}
           <textarea
             ref={textareaRef}
+            aria-label="对话内容"
             value={input}
             onChange={handleInputChange}
             onSelect={handleInputChange}
             onPaste={handlePaste}
             placeholder={
               mode === 'augment'
-                ? '粘贴你希望补充进项目记忆的内容（新需求说明、业务规则、字段定义、术语澄清、决策记录…），Enter 发送。系统会把它融入 memory.md 索引。'
+                ? '输入要补充到项目记忆的需求、业务规则或决策记录…'
                 : mode === 'req_analysis'
                 ? '粘贴或输入需求文档内容（PRD、需求规格说明等），AI 将自动分析其中的矛盾、遗漏、逻辑漏洞和风险。也可使用 @ 引用已上传的需求文档。'
                 : mode === 'chat'
-                ? '随便聊点什么，Enter 发送，Shift+Enter 换行。此模式不检索项目文档。'
-                : '描述你需要生成的内容，Enter 发送，Shift+Enter 换行。输入 @ 可引用文件。'
+                ? '输入消息。此模式不检索项目文档。'
+                : mode === 'case_review'
+                ? '在上方下拉选择 评审对象/参考资料（可多选，至少选其一）；此处可填写评审重点（可留空，填写时以你的输入为准）。AI 将逐条评审，确认后仅生成需要优化或补充的用例。'
+                : '输入问题或描述要生成的内容。输入 @ 可引用文件。'
             }
             onKeyDown={e => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (mentionState && mentionCandidates.length > 0) {
                 if (e.key === 'Escape') { setMentionState(null); e.preventDefault(); return; }
-                if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.isComposing)) {
+                if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
                   e.preventDefault();
                   insertMention(mentionCandidates[0].label);
                   return;
                 }
               }
-              if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+              if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 send();
               }
@@ -1640,15 +2339,15 @@ export default function Chat() {
           {mentionState && mentionCandidates.length > 0 && (
             <div style={{
               position: 'absolute', left: 20, bottom: 'calc(100% - 8px)',
-              background: 'rgba(29,27,32,0.95)',
+              background: 'rgba(var(--c-card-rgb),0.95)',
               backdropFilter: 'blur(12px)',
-              border: '1px solid rgba(207,188,255,0.3)',
+              border: '1px solid rgba(var(--c-primary-rgb),0.3)',
               borderRadius: 12,
               padding: 6,
               minWidth: 300,
               maxHeight: 360,
               overflow: 'auto',
-              boxShadow: '0 8px 32px rgba(0,0,0,0.5)',
+              boxShadow: '0 8px 32px rgba(var(--c-shadow-rgb),0.5)',
               zIndex: 20,
             }}>
               <div className="muted mono" style={{ padding: '4px 10px', fontSize: 10, letterSpacing: '0.14em', textTransform: 'uppercase' }}>
@@ -1671,24 +2370,24 @@ export default function Chat() {
                           : c.category === 'legacy_xmind' ? 'account_tree'
                           : c.category === 'doc' ? 'description'
                           : c.category === 'out_tc' ? 'fact_check' : 'account_tree';
-                        const iconColor = c.category === 'legacy_case' ? '#7fd9a8'
-                          : c.category === 'legacy_xmind' ? '#e7c365'
+                        const iconColor = c.category === 'legacy_case' ? 'var(--c-ok)'
+                          : c.category === 'legacy_xmind' ? 'var(--c-warn)'
                           : c.category === 'doc' ? '#85c1e9'
-                          : c.category === 'out_tc' ? '#cfbcff' : '#e7c365';
+                          : c.category === 'out_tc' ? 'var(--c-primary)' : 'var(--c-warn)';
                         return (
                           <div
                             key={`${c.category}:${c.name}`}
                             onClick={() => insertMention(c.label)}
                             style={{
                               padding: '8px 10px', borderRadius: 8, cursor: 'pointer',
-                              background: idx === 0 ? 'rgba(103,80,164,0.25)' : 'transparent',
+                              background: idx === 0 ? 'rgba(var(--c-primary-deep-rgb),0.25)' : 'transparent',
                               display: 'flex', alignItems: 'center', gap: 8,
                             }}
-                            onMouseEnter={e => e.currentTarget.style.background = 'rgba(103,80,164,0.25)'}
-                            onMouseLeave={e => e.currentTarget.style.background = idx === 0 ? 'rgba(103,80,164,0.25)' : 'transparent'}
+                            onMouseEnter={e => e.currentTarget.style.background = 'rgba(var(--c-primary-deep-rgb),0.25)'}
+                            onMouseLeave={e => e.currentTarget.style.background = idx === 0 ? 'rgba(var(--c-primary-deep-rgb),0.25)' : 'transparent'}
                           >
                             <span className="mi" style={{ fontSize: 16, color: iconColor }}>{icon}</span>
-                            <span style={{ fontSize: 13, color: '#e6e0e9' }}>@{c.label}</span>
+                            <span style={{ fontSize: 13, color: 'var(--c-text)' }}>@{c.label}</span>
                             <span className="mono muted" style={{ fontSize: 11, marginLeft: 'auto' }}>{c.ext}</span>
                           </div>
                         );
@@ -1699,12 +2398,12 @@ export default function Chat() {
               })()}
             </div>
           )}
-          <div className="row" style={{ marginTop: 10, justifyContent: 'space-between' }}>
-            <span className="muted">
+          <div className="row chat-composer-footer" style={{ marginTop: 10, justifyContent: 'space-between' }}>
+            {workbenchMode ? <span className="muted">
               <span className="mi" style={{ fontSize: 14, verticalAlign: -2, marginRight: 4 }}>model_training</span>
               {llm.model || '未配置模型'}
-            </span>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            </span> : <span className="ui-note chat-key-hint">Enter 发送 · Shift + Enter 换行</span>}
+            <div className="chat-composer-actions" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
               <AiModelSelect
                 value={selectedModel}
                 onChange={setSelectedModel}
@@ -1718,9 +2417,9 @@ export default function Chat() {
                   style={{
                     display: 'inline-flex', alignItems: 'center', gap: 6,
                     padding: '4px 10px', borderRadius: 8, fontSize: 12,
-                    border: '1px solid #2d2b33',
-                    background: aiSplitEnabled ? 'rgba(207,188,255,0.14)' : 'transparent',
-                    color: aiSplitEnabled ? '#cfbcff' : '#b5afbd',
+                    border: '1px solid var(--c-border)',
+                    background: aiSplitEnabled ? 'rgba(var(--c-primary-rgb),0.14)' : 'transparent',
+                    color: aiSplitEnabled ? 'var(--c-primary)' : 'var(--c-text-3)',
                     cursor: busy ? 'not-allowed' : 'pointer',
                     opacity: busy ? 0.6 : 1,
                     userSelect: 'none',
@@ -1731,10 +2430,62 @@ export default function Chat() {
                     checked={aiSplitEnabled}
                     disabled={busy}
                     onChange={e => setAiSplitEnabled(e.target.checked)}
-                    style={{ accentColor: '#cfbcff', margin: 0 }}
+                    style={{ accentColor: 'var(--c-primary)', margin: 0 }}
                   />
                   <span className="mi" style={{ fontSize: 14 }}>auto_awesome</span>
                   AI 分模块
+                </label>
+              )}
+              {/* 需求大纲（bug单#9.1，仅 xmind，需开启 AI 分模块）：默认开启 */}
+              {mode === 'xmind' && (
+                <label
+                  title="开启后：AI 先生成需求大纲，人工确认/编辑后再分模块，生成内容与大纲保持一致（bug单#9.1）。需开启「AI 分模块」"
+                  style={{
+                    display: 'inline-flex', alignItems: 'center', gap: 6,
+                    padding: '4px 10px', borderRadius: 8, fontSize: 12,
+                    border: '1px solid var(--c-border)',
+                    background: reqOutlineEnabled && aiSplitEnabled ? 'rgba(var(--c-info-rgb),0.14)' : 'transparent',
+                    color: reqOutlineEnabled && aiSplitEnabled ? 'var(--c-info)' : 'var(--c-text-3)',
+                    cursor: busy || !aiSplitEnabled ? 'not-allowed' : 'pointer',
+                    opacity: busy || !aiSplitEnabled ? 0.5 : 1,
+                    userSelect: 'none',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={reqOutlineEnabled}
+                    disabled={busy || !aiSplitEnabled}
+                    onChange={e => setReqOutlineEnabled(e.target.checked)}
+                    style={{ accentColor: 'var(--c-info)', margin: 0 }}
+                  />
+                  <span className="mi" style={{ fontSize: 14 }}>article</span>
+                  需求分析
+                </label>
+              )}
+              {/* 模块评审（bug单#9.1/9.2，需开启 AI 分模块）：默认开启 */}
+              {(mode === 'testcase' || mode === 'xmind') && (
+                <label
+                  title="开启后：AI 分模块确认后先做模块评审，可补充意见，AI 按意见重新优化模块后再生成（bug单#9.1/9.2）。需开启「AI 分模块」"
+                  style={{
+                    display: 'inline-flex', alignItems: 'center', gap: 6,
+                    padding: '4px 10px', borderRadius: 8, fontSize: 12,
+                    border: '1px solid var(--c-border)',
+                    background: unitReviewEnabled && aiSplitEnabled ? 'rgba(var(--c-warn-rgb),0.14)' : 'transparent',
+                    color: unitReviewEnabled && aiSplitEnabled ? 'var(--c-warn)' : 'var(--c-text-3)',
+                    cursor: busy || !aiSplitEnabled ? 'not-allowed' : 'pointer',
+                    opacity: busy || !aiSplitEnabled ? 0.5 : 1,
+                    userSelect: 'none',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={unitReviewEnabled}
+                    disabled={busy || !aiSplitEnabled}
+                    onChange={e => setUnitReviewEnabled(e.target.checked)}
+                    style={{ accentColor: 'var(--c-warn)', margin: 0 }}
+                  />
+                  <span className="mi" style={{ fontSize: 14 }}>rate_review</span>
+                  模块评审
                 </label>
               )}
               <button
@@ -1751,6 +2502,11 @@ export default function Chat() {
                   onClick={() => {
                     streamCtrlRef.current?.abort();
                     streamCtrlRef.current = null;
+                    // 任务中心：手动停止 → 标记中断（bug单#22）
+                    if (streamTaskIdRef.current) {
+                      trackEnd(streamTaskIdRef.current, 'interrupted', '已手动停止');
+                      streamTaskIdRef.current = null;
+                    }
                     // 清除占位消息的 _streaming 状态
                     const currentChats = JSON.parse(
                       localStorage.getItem(`casemind.chats.${project}`) || '[]'
@@ -1767,13 +2523,13 @@ export default function Chat() {
                     window.dispatchEvent(new Event('casemind:chats'));
                     setBusy(false);
                   }}
-                  style={{ background: 'linear-gradient(135deg, #ffb4ab, #cf6679)' }}
+                  style={{ background: 'linear-gradient(135deg, var(--c-bad-soft), var(--c-bad-strong))' }}
                 >
                   <span className="mi" style={{ fontSize: 16, verticalAlign: -3, marginRight: 4 }}>stop</span>
                   停止
                 </button>
               ) : (
-                <button className="primary" onClick={send}>
+                <button className="primary" disabled={!chatsApi.ready || (!input.trim() && !selectedImages.length && mode !== 'case_review')} onClick={send}>
                   <span className="mi" style={{ fontSize: 16, verticalAlign: -3, marginRight: 4 }}>send</span>
                   发送
                 </button>
@@ -1781,6 +2537,7 @@ export default function Chat() {
             </div>
           </div>
         </div>
+      </div>
       </div>
       {/* 图片查看器 */}
       {viewerImage && (
@@ -1818,78 +2575,18 @@ export default function Chat() {
           )}
         </div>
       )}
-      {/* 批次单元预览 modal —— 与 AI 用例库 / 单次生成一致的格式 */}
-      {batchPreview && (() => {
-        let parsedCases = null;
-        if (batchPreview.kind === 'testcase') {
-          try {
-            const obj = JSON.parse(batchPreview.content || '{}');
-            parsedCases = Array.isArray(obj) ? obj : (obj.cases || []);
-          } catch { parsedCases = null; }
-        }
-        return (
-          <div
-            className="image-viewer-overlay"
-            onClick={() => setBatchPreview(null)}
-            style={{ background: 'rgba(8,6,12,0.85)' }}
-          >
-            <div
-              className="card"
-              onClick={(e) => e.stopPropagation()}
-              style={{
-                padding: 16, maxWidth: '92vw', maxHeight: '88vh',
-                width: 1100, display: 'flex', flexDirection: 'column', gap: 10,
-              }}
-            >
-              <div className="row" style={{ justifyContent: 'space-between' }}>
-                <div style={{ fontWeight: 600 }}>
-                  <span className="mi" style={{ marginRight: 6, verticalAlign: -3, color: batchPreview.kind === 'testcase' ? '#cfbcff' : '#e7c365' }}>
-                    {batchPreview.kind === 'testcase' ? 'fact_check' : 'account_tree'}
-                  </span>
-                  {batchPreview.name}
-                  {batchPreview.kind === 'testcase' && parsedCases && (
-                    <span className="muted" style={{ fontSize: 12, marginLeft: 8 }}>
-                      · {parsedCases.length} 条用例
-                    </span>
-                  )}
-                </div>
-                <button className="ghost" onClick={() => setBatchPreview(null)} style={{ padding: '2px 8px' }}>
-                  <span className="mi" style={{ fontSize: 16, verticalAlign: -3 }}>close</span>
-                </button>
-              </div>
-              <div style={{ flex: 1, overflow: 'auto', padding: '4px 2px' }}>
-                {batchPreview.kind === 'testcase' && parsedCases && (
-                  <TestCaseTable cases={parsedCases} />
-                )}
-                {batchPreview.kind === 'testcase' && !parsedCases && (
-                  <textarea
-                    value={batchPreview.content} readOnly
-                    style={{ width: '100%', minHeight: 400, fontFamily: 'monospace', fontSize: 12, background: 'rgba(20,16,28,0.7)' }}
-                  />
-                )}
-                {batchPreview.kind === 'xmind' && (
-                  <XMindTree markdown={batchPreview.content || ''} />
-                )}
-              </div>
-              <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
-                <button
-                  className="ghost"
-                  onClick={() => {
-                    navigator.clipboard?.writeText(batchPreview.content).then(
-                      () => alert('已复制原始内容到剪贴板'),
-                      () => alert('复制失败'),
-                    );
-                  }}
-                  style={{ padding: '4px 12px', fontSize: 12 }}
-                >
-                  <span className="mi" style={{ fontSize: 14, verticalAlign: -2, marginRight: 4 }}>content_copy</span>
-                  复制原始内容
-                </button>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
+      {/* 导出命名弹窗（需求分析 PDF 等） */}
+      {exportDialog}
+      {/* 批次单元预览 modal —— 与 AI 用例库 / 单次生成一致的格式（bug单#16 起支持在线编辑另存） */}
+      {batchPreview && (
+        <BatchUnitPreview
+          project={project}
+          name={batchPreview.name}
+          kind={batchPreview.kind}
+          content={batchPreview.content}
+          onClose={() => setBatchPreview(null)}
+        />
+      )}
     </div>
   );
 }

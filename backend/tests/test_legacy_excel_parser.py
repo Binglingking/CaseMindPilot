@@ -112,17 +112,14 @@ def test_parse_excel_steps_expected_misaligned_warns(tmp_path):
     # 现在应该保留所有步骤，即使数量不匹配
     assert len(cases[0].steps) == 3, "应保留所有步骤和预期结果"
     
-    # 验证预期结果对齐到最后一步
-    # 3个步骤，1个预期，预期应该对齐到第3步
     assert cases[0].steps[0].action == "第一步"
-    assert cases[0].steps[0].expected == ""  # 前两步没有预期
+    assert cases[0].steps[0].expected == "通过"
     assert cases[0].steps[1].action == "第二步"
     assert cases[0].steps[1].expected == ""  # 前两步没有预期
     assert cases[0].steps[2].action == "第三步"
-    assert cases[0].steps[2].expected == "通过"  # 最后一步有预期
+    assert cases[0].steps[2].expected == ""
     
-    # 不再产生警告
-    assert not any(w.code == "STEPS_EXPECTED_MISMATCH" for w in warnings)
+    assert any(w.code == "STEPS_EXPECTED_MISMATCH" and w.row == 2 for w in warnings)
 
 
 def test_parse_excel_unmapped_columns_kept_in_extra(tmp_path):
